@@ -111,6 +111,14 @@ trace it was written against, by content hash and piece count. A naming is
 refused against any other trace, so a scene is never assembled from numbers
 that have moved underneath it (§3.10).
 
+### Correction
+An ordered list of edits to a trace's pieces (merge two inks, unite, subtract,
+trap, absorb, convert, delete, retrace a zone with other settings), written by
+a reader against the numbered pieces and bound to the trace by content hash as
+a naming is. The trace a correction produces is the one that gets named; a
+correction written against another trace is refused, never replayed onto
+numbers that have moved (§3.17).
+
 ---
 
 ## 3. Tool families
@@ -413,6 +421,70 @@ shape and can show its placement drawn back for checking, and its distance
 from a person's placement of the same shapes is measured against that
 person's own repeatability on a stored set of reference pictures.
 
+### 3.17 Correcting a trace by eye
+A trace is judged the way a reading is (§3.16): the toolkit draws what it
+made against what it was given, the reader looks, and says by number what to
+change. The tracer's settings are a starting point, not a verdict, and the
+same picture may need different settings in different places.
+
+What goes wrong is mostly not the shapes but how they meet. Measured on the
+scientist of the C6 comic (2026-12-16), traced in colour: the hair, one black
+in the drawing, was split into two near-identical inks (#1e2326 and #0b0d0f)
+and came out as 36 regions under 472 strokes; 350 pixels showed paper where
+the drawing has ink, 99% of them within 2 px of an edge in the drawing and
+1 px deep (the seams between abutting regions, which a viewer antialiases
+separately: white lines in hair, white halos round coloured fills); 486
+pixels showed ink where the drawing has paper; and the pupil was missing.
+
+- **Diff view.** The trace, painted as an SVG viewer paints it, over the
+  source on the grid view, coloured by what is wrong: paper where the source
+  has ink (seams, dropped pieces), ink where the source has paper (bulges),
+  and a band where a traced edge lies near the source's edge but not on it
+  (by default between 1 and 3 px off). Every piece is numbered. The view
+  reports a score per zone of a stated grid and per piece, so a change of
+  settings or an edit is judged by numbers as well as by eye.
+- **Path view.** Only the traced paths, each anchor point numbered and its
+  handles drawn, over the source's measured edges (§3.16's numbered edges) in
+  a second colour, so a curve that cuts a corner, overshoots, or carries more
+  anchors than its shape needs is seen and addressed by number.
+- **Settings by zone and by piece.** Every tracing setting (number of inks
+  and which inks, how far a curve may stray, corner angle, enlargement, gap
+  closing, pruning, lighting flattening) may be given for a zone read off the
+  grid, for a part, or for one object of a storyboard (§3.12.1), overriding
+  the picture's settings there. A zone is retraced on its own and its pieces
+  replace the ones inside it.
+- **Pathfinder.** Edits on numbered pieces, written as a correction (§2):
+  - *merge inks*: two inks become one, and the regions of the two that touch
+    become one region (one black, not a patchwork);
+  - *unite*: pieces become one region;
+  - *subtract*: one piece cut out of another, as a hole (a highlight punched
+    through hair);
+  - *trap*: where a region meets one painted above it, it runs under that
+    region's edge by a stated width, so no seam can show between them;
+  - *absorb*: a sliver joins the neighbour it shares the longest edge with;
+  - *convert*: a stroke becomes the region it covers, or a thin region its
+    centreline stroke;
+  - *delete*.
+  Each edit names the pieces it acts on and reports how many pixels it
+  changed the diff view by.
+- **Defaults that remove the commonest faults.** Inks closer than a stated
+  colour distance are merged before tracing, and trapping is on when a
+  coloured trace is written, so most seams and halos never reach the reader.
+  Both are reported and can be turned off.
+- **The procedure.** Trace with the defaults; look at the diff view whole,
+  then zone by zone enlarged; fix what the defaults left, first by settings
+  for a zone, then by pathfinder edits; look again. Stop when the diff view
+  shows no seam and no dropped piece the reader can see at the picture's
+  intended size, and say what remains.
+
+**Done when** the C6 comic's objects trace with no paper showing through ink
+except along the outer edge of the drawing (the scientist's: from 350 pixels
+to under 20), the scientist's hair is one region with its two highlights as
+holes, a correction written against one trace is refused against another,
+and every edit's effect is a number in the diff view. *Enforced by* tests on a
+drawn fixture with abutting regions of near-identical inks, a highlight and a
+small dot, each test seen red under a deliberate break before it is relied on.
+
 ---
 
 ## 4. Cross-cutting requirements
@@ -441,7 +513,8 @@ Sequenced so that each phase is independently useful.
    the grid view and numbered candidates of §3.16 first, then naming (§3.10).
 2. **Measurement and inspection.** The single largest gain over free-handed
    SVG, and a prerequisite for everything that places things well. Includes
-   readings, their fit and the second look (§3.16).
+   readings, their fit and the second look (§3.16), and correcting a trace by
+   eye: the diff and path views, settings by zone, the pathfinder (§3.17).
 3. **Primitives, text, and typography.** Enough to draw a figure deliberately.
 4. **Anchors and relations.** Where iterative editing stops being destructive.
 5. **Human-in-the-loop preview and overlays.** Feedback loop; makes every
@@ -465,8 +538,9 @@ The package began as phase 0: a high-quality tracer with round-trip
 measurement, a labelled corpus, and a style-free SVG emitter. Since then the
 grid view, numbered candidates (pieces and edges), naming, readings, their
 fit and the second look of §3.10 and §3.16 have been built, and the staged
-comic of §3.12.1 (atlas sheets to one animated SVG); the scene model
-of phase 1 has not. It survives as
+comic of §3.12.1 (atlas sheets to one animated SVG). Correcting a trace by
+eye (§3.17) is specified and not built, and neither is the scene model
+of phase 1. Phase 0 survives as
 §3.10 (ingest) and §3.14 (verification), and its measurement discipline —
 every claim backed by a number, every rejected approach recorded — is the
 standard the rest of the toolkit should be held to. See
