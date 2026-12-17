@@ -12,7 +12,7 @@ from .raster import rasterize
 from .trace import trace_image
 
 
-SUBCOMMANDS = ("grid", "pieces", "name", "edges", "fit", "atlas", "animate")
+SUBCOMMANDS = ("grid", "pieces", "name", "edges", "fit", "atlas", "animate", "diff", "paths", "correct")
 
 
 def build_parser():
@@ -57,6 +57,14 @@ def _add_trace_args(p):
                    help="ceiling when --colors 0 is choosing")
 
     g = p.add_argument_group("tracing")
+    g.add_argument("--mode", default="centreline", choices=["centreline", "outline"],
+                   help="centreline (default): line work as stroked centrelines; outline: "
+                        "every ink as filled shapes on its true edge, as an illustration "
+                        "program traces (spec 3.17)")
+    g.add_argument("--merge-inks", type=float, default=None, metavar="DE",
+                   help="with --colors 0, merge inks closer than this in Lab (default 14; 0 off)")
+    g.add_argument("--under", type=int, default=2, metavar="PX",
+                   help="outline mode: how far coloured inks run under the darkest (default 2)")
     g.add_argument("--error", type=float, default=1.0,
                    help="Bezier fit tolerance in source pixels (default 1.0)")
     g.add_argument("--prune", type=float, default=0.0,
@@ -105,7 +113,8 @@ def trace_kwargs(a):
                 flatten=a.flatten, invert=a.invert, colors=a.colors,
                 max_colors=a.max_colors, corner_angle=a.corner_angle,
                 smooth=a.smooth, fill_ratio=a.fill_ratio, thin_limit=a.thin_limit,
-                min_fill_area=a.min_fill_area)
+                min_fill_area=a.min_fill_area, mode=a.mode, merge_inks=a.merge_inks,
+                under=a.under)
 
 
 def main(argv=None):

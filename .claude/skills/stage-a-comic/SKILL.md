@@ -58,9 +58,10 @@ marks. Ask for clean flat line art, not shading: it traces cleanly.
 
        bin/lineart-trace animate storyboard.json -o comic.svg --checks checks/ --stills stills/
 
-   The report gives, per slide, scene coverage, spill, unaccounted ink, the
-   weakest trace, the depth order, and each placement's scale and match score.
-   A match score under about 0.5 is a placement to look at.
+   The report gives, per slide, scene coverage, spill, unaccounted ink, how
+   many pixels the traces are off by and which object most, the depth order,
+   and each placement's scale and match score. A match score under about 0.5
+   is a placement to look at.
 
 5. **Look at every check picture.** Each is the scene beside the placed
    objects. Things to look for, and their correction on the object:
@@ -78,7 +79,24 @@ marks. Ask for clean flat line art, not shading: it traces cleanly.
    --step 20`) to read boxes. Rebuild and look again until every slide
    matches. Never edit the SVG.
 
-6. **Watch it play.** Open the SVG in a browser and let it run through one
+6. **Correct the traces that are off.** For an object the report names,
+   write its picture and pieces out and look at where the trace differs:
+
+       bin/lineart-trace animate storyboard.json --export SLIDE.OBJECT -o work/
+       bin/lineart-trace diff work/SLIDE.OBJECT.png work/SLIDE.OBJECT.pieces.json -o diff.png
+
+   Red is ink the trace misses, magenta ink it adds, orange the wrong colour,
+   yellow an edge 1 to 3 px off. Enlarge the worst zone (`--region`), and
+   `paths` to see the curves and their anchors. Then, in order of preference:
+   give the object other tracing settings (`"trace": {...}` on the object),
+   or write a correction by piece number (`correct ... --template`, then
+   edits such as `{"op": "recolor", "pieces": [3], "color": "source"}` for a
+   grey patch the tracer left as a hole), check it with `correct ... --view`,
+   and name it on the object as `"correction": "corrections/x.json"`. A
+   correction is refused once the trace it was written against changes;
+   export again and rewrite it.
+
+7. **Watch it play.** Open the SVG in a browser and let it run through one
    whole cycle. Seeking paused CSS animations in a browser can leave ghosts of
    an earlier slide on screen; judge by playing, not by seeking.
 
@@ -87,10 +105,12 @@ marks. Ask for clean flat line art, not shading: it traces cleanly.
 - **A sheet cuts into the wrong number of cells.** Give `cells` read by eye.
 - **Sparse objects (a shelf, an arrow, a grid) place badly alone.** The
   sheet's common mapping usually fixes them; when it does not, `box`.
-- **Text or hair looks rough.** Objects are traced at three times size with
-  short ends kept; if a specific object is still rough, the sheet's drawing is
-  too small: ask for that object larger.
+- **Text or hair looks rough.** Objects are traced in outline mode at twice
+  size; if a specific object is still rough, the sheet's drawing is too
+  small: ask for that object larger.
+- **White lines in hair, halos round fills.** These were seams between
+  abutting shapes; outline mode and merged inks remove them. If one shows,
+  the diff view finds it as red along an edge.
 - **A solid shape comes out as an outline.** Object tracing does not flatten
   lighting; if you trace by hand, pass `flatten=False`.
-- **The file is large** (about 1 MB for seven slides): every object is traced
-  in full colour at three times size.
+- **The file size.** Seven slides come to about 380 KB.

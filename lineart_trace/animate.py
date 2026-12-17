@@ -27,7 +27,12 @@ different arrangement from the scene (a tick and a cross further apart),
 ``"from_scene": [[x0, y0, x1, y1], ...]`` takes the object from the finished
 scene itself, inside those boxes. An object drawn with more than the scene shows
 (a cabinet the scene has no room for) takes ``"clip": true``: its ink is kept
-only where the scene has ink. Depth is measured too; ``"front": true`` or
+only where the scene has ink.
+
+Each object is traced in outline mode (spec 3.17); ``"trace": {...}`` on an
+object overrides any tracing setting for it, and ``"correction": "file.json"``
+applies a correction written against the pieces ``animate --export
+slide.object DIR`` gives (see `pathfinder`). Depth is measured too; ``"front": true`` or
 ``"back": true`` overrides it (a pipette held in a gloved hand, which the
 measurement puts behind the person holding it). ``"backing": false`` drops
 the paper backing, for open line work drawn over something (a grid over a
@@ -51,15 +56,14 @@ from typing import Dict, List, Optional
 import cv2
 import numpy as np
 
-from . import atlas, compose, pieces, timeline
-from .pieces import render_carved
+from . import atlas, compose, diff, pathfinder, pieces, timeline
 from .color import to_hex
 from .fitting import fit_curve
-from .metrics import compare
 from .regions import region_contours
 from .trace import _path_d
 
-__all__ = ["Slide", "build_slide", "build", "to_svg", "load_board"]
+__all__ = ["Slide", "build_slide", "build", "to_svg", "load_board", "trace_one",
+           "export_object", "still_svg"]
 
 
 @dataclass
@@ -166,16 +170,67 @@ def build_slide(spec: Dict, base_dir: str = ".", trace: bool = True) -> Slide:
     sl.mapping = mapping
     sl.scene = scene
     if trace:
-        for o in objs:
-            res = compose.trace_object(o, paper)
+        for spec_o, o in zip(spec["objects"], objs):
+            res, doc, notes = trace_one(spec_o, o, paper, base_dir)
             sl.traces.append(res)
-            h, w = o.patch.shape[:2]
-            # painted as an SVG viewer paints it (holes carved, not filled with paper)
-            back = render_carved(pieces.document(res))
-            m = compare(o.ink, compose.ink_of(back, (255, 255, 255)))
-            sl.trace_scores.append({"name": o.name, "coverage": round(m["coverage"], 3),
-                                    "spill": round(m["spill"], 3)})
+            d = diff.diff(o.patch, diff.painted(doc, paper), paper)
+            c = d["counts"]
+            sl.trace_scores.append({"name": o.name, "missing": c["missing"], "extra": c["extra"],
+                                    "wrong": c["wrong"], "near": c["near"],
+                                    "bad": c["missing"] + c["extra"] + c["wrong"],
+                                    "corrected": notes})
     return sl
+
+
+def trace_one(spec_o: Dict, o: compose.Placed, paper, base_dir: str = "."):
+    """(TraceResult, pieces document, note) for one storyboard object.
+
+    The object's ``trace`` settings override the defaults (spec 3.17), and its
+    ``correction`` (a file beside the storyboard, written against the pieces
+    ``animate --export`` gives) is applied after; a correction written against
+    another trace is refused.
+    """
+    settings = dict(spec_o.get("trace", {}))
+    res = compose.trace_object(o, paper, **settings)
+    doc = pieces.document(res, f"{o.name}", {"via": "object", "paper": [int(v) for v in paper],
+                                             **settings})
+    note = ""
+    if spec_o.get("correction"):
+        path = spec_o["correction"]
+        if not os.path.isabs(path):
+            path = os.path.join(base_dir, path)
+        with open(path) as f:
+            corr = json.load(f)
+        retrace = lambda st: compose.trace_object(o, paper, **{**settings, **st})
+        try:
+            doc, reps = pathfinder.apply(doc, corr, retrace, source=o.patch)
+        except ValueError as e:
+            raise ValueError(f"object {o.name}: {e}") from None
+        res = pieces.to_result(doc)
+        note = f"{len(reps)} edits"
+    return res, doc, note
+
+
+def export_object(board: Dict, which: str, out_dir: str) -> Dict:
+    """Write one object's picture and pieces, for diff, paths and correct to work on."""
+    sname, _, oname = which.partition(".")
+    spec = next((s for s in board["slides"] if s["name"] == sname), None)
+    if spec is None:
+        raise ValueError(f"no slide {sname!r}")
+    sl = build_slide(spec, board.get("_dir", "."), trace=False)
+    i = next((k for k, o in enumerate(sl.objects) if o.name == oname), None)
+    if i is None:
+        raise ValueError(f"slide {sname} has no object {oname!r}")
+    o, spec_o = sl.objects[i], dict(spec["objects"][i])
+    spec_o.pop("correction", None)               # the pieces a correction is written against
+    res, doc, _ = trace_one(spec_o, o, sl.paper, board.get("_dir", "."))
+    os.makedirs(out_dir, exist_ok=True)
+    stem = os.path.join(out_dir, f"{sname}.{oname}")
+    cv2.imwrite(stem + ".png", o.patch)
+    doc["source"] = os.path.basename(stem + ".png")
+    pieces.save(doc, stem + ".pieces.json")
+    return {"image": stem + ".png", "pieces": stem + ".pieces.json", "doc": doc,
+            "paper": sl.paper}
 
 
 def build(board: Dict, trace: bool = True) -> List[Slide]:

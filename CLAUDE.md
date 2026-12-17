@@ -77,8 +77,9 @@ that drifts silently. **A function with no docstring gets no record and is NAMED
 description from a function name puts a confident guess into an index that will happily return
 it.
 
-Hand-written records are for *commands*, and there are nine (the trace, its check, the
-five reading and naming commands, and the atlas and animate commands). Everything else waits for the
+Hand-written records are for *commands*, and there are twelve (the trace, its check, the
+five reading and naming commands, the atlas and animate commands, and the diff, paths and
+correct commands of §3.17). Everything else waits for the
 generator, and **the generator is phase-1 work, not phase-12** — a suite of hundreds registered
 retroactively is the failure this rule exists to prevent.
 

@@ -1,0 +1,47 @@
+{
+  "schema": "clotho.sharable/1",
+  "id": "lineart.paths",
+  "type": "function",
+  "name": "Draw a trace's paths with numbered anchors",
+  "description": "draw only the traced paths, each in its ink colour, over the picture's edges (cyan), with every anchor point marked and, when few enough are in view, numbered piece.anchor, so a reader can see where a path leaves the edge it should follow and say by number what to change",
+  "phrases": [
+    "show me the paths of the trace",
+    "number the anchor points",
+    "where do the curves leave the edges",
+    "inspect a trace's geometry"
+  ],
+  "tags": [
+    "paths",
+    "anchors",
+    "trace",
+    "edges",
+    "vision"
+  ],
+  "noun": "trace",
+  "verb": "draw",
+  "entry": "lineart-trace",
+  "requires": [
+    {
+      "path": "lineart_trace/diff.py",
+      "note": "the comparison, its categories and the two views"
+    },
+    {
+      "path": "lineart_trace/pieces.py",
+      "note": "the pieces file and its painting"
+    }
+  ],
+  "returns": "the path view (PNG) at -o, and on stdout how many pieces and anchors it drew",
+  "examples": [
+    {
+      "input": [
+        "paths",
+        "tests/fixtures/correct-demo.png",
+        "tests/fixtures/correct-demo.pieces.json",
+        "-o",
+        "/tmp/lineart-paths.png"
+      ],
+      "output": "paths 7 pieces, 26 anchors -> /tmp/lineart-paths.png"
+    }
+  ],
+  "notes": "Anchors are numbered only when 160 or fewer are in view; enlarge a region with --region to see the numbers on a busy trace, and --only to draw some pieces. Spec 3.17."
+}

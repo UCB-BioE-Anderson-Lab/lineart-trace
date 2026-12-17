@@ -1,0 +1,54 @@
+{
+  "schema": "clotho.sharable/1",
+  "id": "lineart.correct",
+  "type": "function",
+  "name": "Correct a trace's pieces with pathfinder edits",
+  "description": "apply a correction, a list of edits by piece number (merge inks, recolour, unite, subtract, trap, absorb, convert, delete, or retrace a zone with other settings), to a trace's pieces, refusing a correction written against another trace, and report what each edit changed in the diff's counts",
+  "phrases": [
+    "fix this part of the trace",
+    "fill the hole the tracer left",
+    "merge these two regions",
+    "cut the highlight out of the hair",
+    "retrace this corner with other settings",
+    "apply my corrections to the trace"
+  ],
+  "tags": [
+    "correction",
+    "pathfinder",
+    "trace",
+    "edit",
+    "vision"
+  ],
+  "noun": "trace",
+  "verb": "correct",
+  "entry": "lineart-trace",
+  "requires": [
+    {
+      "path": "lineart_trace/diff.py",
+      "note": "the comparison, its categories and the two views"
+    },
+    {
+      "path": "lineart_trace/pieces.py",
+      "note": "the pieces file and its painting"
+    },
+    {
+      "path": "lineart_trace/pathfinder.py",
+      "note": "the edits and the correction file"
+    }
+  ],
+  "returns": "the corrected pieces at -o (with --view its diff view, with --pieces-view its pieces numbered), and on stdout the piece count and hash, the counts before, and each edit's change in missing, extra, wrong colour and near",
+  "examples": [
+    {
+      "input": [
+        "correct",
+        "tests/fixtures/correct-demo.png",
+        "tests/fixtures/correct-demo.pieces.json",
+        "tests/fixtures/correct-demo.correction.json",
+        "-o",
+        "/tmp/lineart-corrected.json"
+      ],
+      "output": "correct 1 edits: 7 pieces -> 8, sha256 208a4bbac481 -> /tmp/lineart-corrected.json\n  before: missing 2671, extra 0, wrong colour 0, near 25\n  0 recolor: missing -2599, extra +0, wrong colour +0, near +2 (8 pieces)"
+    }
+  ],
+  "notes": "A correction names the sha256 of the pieces it was written against (--template prints an empty one), so a retrace that renumbers the pieces makes it fail instead of editing the wrong ones. Each edit renumbers the pieces; write the next one against --pieces-view. recolor with color \"source\" takes the picture's own colour, and on a hole fills it. In the example the edit fills the grey disc the pieces were missing. Spec 3.17."
+}

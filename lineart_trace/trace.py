@@ -49,6 +49,7 @@ class TraceResult:
     fills: List[FillPath] = field(default_factory=list)
     stroke_width: float = 2.0
     size: Tuple[int, int] = (0, 0)          # (width, height) in pixels
+    trap: Optional[float] = None            # trap width when written; None: default_trap
 
     # ---- counts
     @property
@@ -103,14 +104,32 @@ class TraceResult:
                                 for l in f.loops))
         return out
 
+    def default_trap(self) -> float:
+        """The trap width a written trace gets by default: 1 px when it has fills in colour.
+
+        Fills that abut are antialiased separately by a viewer, so a hairline
+        of background shows along every shared edge (spec 3.17). A trap
+        outlines each fill in its own colour, so neighbours overlap instead.
+        """
+        if self.trap is not None:
+            return float(self.trap)
+        return 1.0 if any(f.color for f in self.fills) else 0.0
+
     def to_svg_group(self, scale=1.0, dx=0.0, dy=0.0, color="#111111",
                      stroke: Optional[float] = None, per_path_width=True,
-                     places=1) -> str:
-        """One `<g>` holding the fills and then the stroked centrelines."""
+                     places=1, trap: Optional[float] = None) -> str:
+        """One `<g>` holding the fills and then the stroked centrelines.
+
+        `trap` (source pixels) outlines every fill in its own colour; None
+        takes `default_trap()`, 0 turns it off.
+        """
+        trap = self.default_trap() if trap is None else float(trap)
         body = []
         for f, d in zip(self.fills, self.to_fill_paths(scale, dx, dy, places)):
-            body.append(f'<path fill="{f.color or color}" fill-rule="evenodd" '
-                        f'stroke="none" d="{d}"/>')
+            c = f.color or color
+            edge = (f'stroke="{c}" stroke-width="{trap * scale:.2f}"' if trap > 0
+                    else 'stroke="none"')
+            body.append(f'<path fill="{c}" fill-rule="evenodd" {edge} d="{d}"/>')
         base = stroke if stroke is not None else max(0.4, self.stroke_width * scale)
         for s, d in zip(self.strokes, self.to_svg_paths(scale, dx, dy, places)):
             if stroke is None and per_path_width:
@@ -126,13 +145,14 @@ class TraceResult:
                 f'{"".join(body)}</g>')
 
     def to_svg(self, scale=1.0, color="#111111", background="#ffffff",
-               stroke=None, per_path_width=True, places=1) -> str:
+               stroke=None, per_path_width=True, places=1,
+               trap: Optional[float] = None) -> str:
         w, h = self.size[0] * scale, self.size[1] * scale
         bg = (f'<rect width="100%" height="100%" fill="{background}"/>'
               if background else "")
         return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0f}" '
                 f'height="{h:.0f}" viewBox="0 0 {w:.0f} {h:.0f}">{bg}'
-                f'{self.to_svg_group(scale, 0, 0, color, stroke, per_path_width, places)}'
+                f'{self.to_svg_group(scale, 0, 0, color, stroke, per_path_width, places, trap)}'
                 f'</svg>')
 
 
@@ -286,6 +306,8 @@ def trace_image(img: np.ndarray, thresh: int = 200, error: float = 1.0,
                 colors: int = 1, max_colors: int = 8,
                 min_fill_area: int = 16, fill_tol: float = 25.0,
                 corner_angle: float = 75.0, smooth: int = 5,
+                merge_inks: Optional[float] = None, blend_inks: Optional[float] = None,
+                mode: str = "centreline", under: int = 2,
                 **kw) -> TraceResult:
     """Vectorise an image array.
 
@@ -306,6 +328,18 @@ def trace_image(img: np.ndarray, thresh: int = 200, error: float = 1.0,
         colour; 0 picks the number of pens automatically. Where two pens
         cross, the upper one covers the lower, so the lower stroke really is
         broken in the image -- raise `close` to bridge it.
+    mode
+        ``"centreline"`` (the default) traces line work as stroked
+        centrelines of one width each, editable as strokes. ``"outline"``
+        traces every ink as filled shapes that follow its true edge, as an
+        illustration program's tracer does: a tapering line, a hair curl or a
+        brush mark keeps its shape. In colour, each coloured ink is grown
+        `under` pixels beneath the darkest ink and painted first, the darkest
+        ink on top, so no seam can open between a fill and its outline.
+    merge_inks, blend_inks
+        with `colors=0`, inks closer than this (Lab) are merged, and a minor
+        ink within `blend_inks` of the line between two others is folded in
+        (None: color.MERGE_INKS and color.BLEND_INK; 0 turns either off).
     corner_angle, smooth, fill_ratio, min_fill_area, junction_radius,
     extend_ends, min_loop
         passed through to `trace_mask`.
@@ -316,6 +350,12 @@ def trace_image(img: np.ndarray, thresh: int = 200, error: float = 1.0,
     if close or despeckle_area:
         ink = despeckle(ink, despeckle_area, close)
     size = (gray.shape[1], gray.shape[0])
+
+    if mode not in ("centreline", "outline"):
+        raise ValueError(f"mode is centreline or outline, not {mode!r}")
+    if mode == "outline":
+        return _trace_outline(img, ink, size, colors, max_colors, error, min_fill_area,
+                              corner_angle, smooth, merge_inks, blend_inks, under)
 
     if colors == 1 or not has_chroma(img):
         res = trace_mask(ink, error=error, prune=prune,
@@ -330,8 +370,13 @@ def trace_image(img: np.ndarray, thresh: int = 200, error: float = 1.0,
     # regions from them asks "what colour is this pixel?", which has no good
     # answer on an antialiased edge and lets the outlines sever the paint they
     # are drawn across. The lines already say where the boundaries are.
+    sep = {}
+    if merge_inks is not None:
+        sep["merge"] = float(merge_inks)
+    if blend_inks is not None:
+        sep["blend"] = float(blend_inks)
     layers = separate_colors(img, k=max(0, int(colors)), mask=ink,
-                             max_k=max_colors)
+                             max_k=max_colors, **sep)
     res = TraceResult(size=size)
     if not layers:
         return res
@@ -376,6 +421,68 @@ def trace_image(img: np.ndarray, thresh: int = 200, error: float = 1.0,
         res.fills.extend(sub.fills)
         widths.extend(st.width for st in sub.strokes)
     res.stroke_width = float(np.median(widths)) if widths else 2.0
+    return res
+
+
+def _fill_loops(mask, error, min_area, corner_angle, smooth):
+    out = []
+    for loops in region_contours(mask, min_area):
+        fitted = [fit_curve(l, max(error, 0.8), closed=True,
+                            corner_angle=corner_angle, smooth=smooth) for l in loops]
+        fitted = [f for f in fitted if f]
+        if fitted:
+            out.append(fitted)
+    return out
+
+
+def _trace_outline(img, ink, size, colors, max_colors, error, min_area,
+                   corner_angle, smooth, merge_inks, blend_inks, under):
+    """Every ink as filled shapes on its true edge, coloured inks under the darkest."""
+    res = TraceResult(size=size)
+    # Inks are always separated when asked for (colors 0 or above 1): the
+    # quick colour test misses a small coloured part (a blue tube cap on a
+    # black drawing), which would then be traced black.
+    if colors == 1 or img.ndim < 3:
+        for group in _fill_loops(ink, error, min_area, corner_angle, smooth):
+            res.fills.append(FillPath(group))
+        res.trap = 0.5
+        return res
+    sep = {}
+    if merge_inks is not None:
+        sep["merge"] = float(merge_inks)
+    if blend_inks is not None:
+        sep["blend"] = float(blend_inks)
+    layers = separate_colors(img, k=max(0, int(colors)), mask=ink, max_k=max_colors, **sep)
+    if not layers:
+        return res
+    lines = line_layer(layers)
+    paper = np.asarray(paper_color(img), np.float32)
+    bgr = img[:, :, :3].astype(np.float32)
+
+    def half_inked(layer):
+        # An edge pixel belongs to an ink only where it is at least half that
+        # ink, measured along the paper-to-ink line: that is where a viewer
+        # puts the edge. The whole antialiased fringe would make text bold.
+        ab = np.asarray(layer.color, np.float32) - paper
+        t = ((bgr - paper) @ ab) / max(float(ab @ ab), 1e-6)
+        return (layer.mask & (t >= 0.5)).astype(np.uint8)
+
+    line_mask = half_inked(lines)
+    k = np.ones((2 * under + 1, 2 * under + 1), np.uint8) if under > 0 else None
+    for layer in sorted((l for l in layers if l is not lines), key=lambda l: -l.pixels):
+        m = half_inked(layer)
+        if k is not None:
+            # grow only into the dark ink, never onto paper: the fill runs
+            # under its outline, which then covers the join
+            m = (cv2.dilate(m, k) & (m | lines.mask)).astype(np.uint8)
+        for group in _fill_loops(m, error, min_area, corner_angle, smooth):
+            res.fills.append(FillPath(group, layer.hex))
+    for group in _fill_loops(line_mask, error, min_area, corner_angle, smooth):
+        res.fills.append(FillPath(group, lines.hex))
+    res.stroke_width = 0.0
+    # Outline shapes sit on the ink's edge already; half a pixel closes the
+    # hairline a viewer leaves between abutting shapes without fattening them.
+    res.trap = 0.5
     return res
 
 

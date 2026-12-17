@@ -71,6 +71,26 @@ or milliseconds.
 The procedure, and how to correct a measurement by eye, is the
 [stage-a-comic](.claude/skills/stage-a-comic/SKILL.md) skill.
 
+## Correcting a trace by eye
+
+Objects are traced in *outline* mode (`--mode outline` on any trace): every
+ink becomes filled shapes on its true edge, coloured fills run under the dark
+outline, and near identical inks are merged, so no white seam opens in hair
+and no halo round a fill. What is still wrong is shown and fixed by number
+(spec §3.17):
+
+    lineart-trace diff    IMAGE PIECES -o diff.png      # missing, added, wrong colour, near
+    lineart-trace paths   IMAGE PIECES -o paths.png     # the paths, anchors numbered, over the edges
+    lineart-trace correct IMAGE PIECES --template > fix.json
+    lineart-trace correct IMAGE PIECES fix.json -o fixed.json --view after.png
+
+A correction is a list of pathfinder edits on numbered pieces (merge inks,
+recolor, unite, subtract, trap, absorb, convert, delete, retrace a zone with
+other settings), bound to the trace it was written against, and `correct`
+reports what each edit changed. In a storyboard, an object's `correction`
+is applied when the comic is built; `animate --export SLIDE.OBJECT` writes
+the picture and pieces to write it against.
+
 ## What works today: tracing
 
 Ask ChatGPT — or any image generator — for line art and you get back a *photo*

@@ -124,7 +124,8 @@ def paint_order(pieces: List[Dict]) -> List[int]:
 def to_result(doc: Dict) -> TraceResult:
     """Rebuild the TraceResult a pieces document came from (carved, not exploded)."""
     pieces = doc["pieces"]
-    res = TraceResult(size=tuple(doc["size"]), stroke_width=doc.get("stroke_width", 2.0))
+    res = TraceResult(size=tuple(doc["size"]), stroke_width=doc.get("stroke_width", 2.0),
+                      trap=doc.get("trap"))
     holes_of: Dict[int, List] = {}
     for p in pieces:
         if p["kind"] == "hole":
@@ -149,6 +150,8 @@ def document(result: TraceResult, source: str = "", options: Optional[Dict] = No
            "size": [int(result.size[0]), int(result.size[1])],
            "stroke_width": round(float(result.stroke_width), 2),
            "pieces": pieces_of(result)}
+    if result.trap:
+        doc["trap"] = float(result.trap)
     doc["count"] = len(doc["pieces"])
     doc["sha256"] = content_hash(doc)
     return doc
@@ -229,12 +232,13 @@ def render_pieces(doc: Dict, order: Optional[List[int]] = None, supersample: int
 
 
 def render_carved(doc: Dict, supersample: int = 3, background=(255, 255, 255),
-                  color="#111111") -> np.ndarray:
+                  color="#111111", trap: float = 0.0) -> np.ndarray:
     """The trace as an SVG viewer paints it: each region carved by the even-odd rule.
 
     A carved hole shows whatever was painted before it, not the background.
     (`raster.render` paints holes in the background colour, which is a
     different picture wherever an earlier region lies under a later hole.)
+    `trap` outlines each region in its own colour, as `to_svg_group` writes it.
     """
     from .raster import _bgr
     W, H = doc["size"]
@@ -256,6 +260,12 @@ def render_carved(doc: Dict, supersample: int = 3, background=(255, 255, 255),
                 cv2.fillPoly(t, [pts], 1)
                 m ^= t
         canvas[m > 0] = _bgr(p["color"] or color)
+        if trap > 0:
+            for loop in [p] + holes_of.get(p["n"], []):
+                pts = np.round(flatten_path(loop["curves"], 0.2) * s).astype(np.int32)
+                if len(pts) >= 2:
+                    cv2.polylines(canvas, [pts], True, _bgr(p["color"] or color),
+                                  max(1, int(round(trap * s))), cv2.LINE_AA)
     for p in doc["pieces"]:
         if p["kind"] == "stroke":
             pts = np.round(flatten_path(p["curves"], 0.2) * s).astype(np.int32)

@@ -9,10 +9,15 @@
     lineart-trace fit    IMAGE READING -o FITTED.json [--view VIEW.png] [--max-move PX]
     lineart-trace atlas  SHEET -o DIR [--view VIEW.png]
     lineart-trace animate STORYBOARD -o COMIC.svg [--stills DIR] [--checks DIR]
+    lineart-trace animate STORYBOARD --export SLIDE.OBJECT -o DIR
+    lineart-trace diff   IMAGE PIECES -o VIEW.png [--region ...] [--zones N]
+    lineart-trace paths  IMAGE PIECES -o VIEW.png [--region ...] [--only N,N]
+    lineart-trace correct IMAGE PIECES CORRECTION -o PIECES.json [--view DIFF.png]
+                         [--pieces-view PIECES.png]   |   correct IMAGE PIECES --template
 
 Each prints one report on stdout (what it wrote, and the numbers a reader
 needs next) and exits 1 with every problem listed on stderr when an input is
-wrong. See docs/spec.md sections 3.10, 3.12 and 3.16, and the skills in
+wrong. See docs/spec.md sections 3.10, 3.12, 3.16 and 3.17, and the skills in
 .claude/skills/ for the procedure a reader follows with them.
 """
 import argparse
@@ -343,12 +348,25 @@ def cmd_animate(argv):
                                 description="Build a staged comic from atlas sheets and a "
                                             "storyboard, as one looping animated SVG.")
     p.add_argument("storyboard")
-    p.add_argument("-o", "--out", required=True, help="the animated SVG to write")
+    p.add_argument("-o", "--out", required=True,
+                   help="the animated SVG to write (with --export, a folder)")
     p.add_argument("--stills", help="folder for each slide's finished scene, as SVG")
     p.add_argument("--checks", help="folder for each slide's check picture: the scene beside "
                                     "the placed objects, as PNG")
+    p.add_argument("--export", metavar="SLIDE.OBJECT",
+                   help="instead of building, write that object's picture and pieces to the "
+                        "folder given by -o, for diff, paths and correct")
     a = p.parse_args(argv)
     board = animate.load_board(a.storyboard)
+    if a.export:
+        try:
+            got = animate.export_object(board, a.export, a.out)
+        except (ValueError, KeyError) as e:
+            return _fail(str(e))
+        doc = got["doc"]
+        print(f"export {a.export}: {doc['count']} pieces, sha256 {doc['sha256'][:12]} -> "
+              f"{got['image']}, {got['pieces']}")
+        return 0
     try:
         tl = timeline.build(board)
         slides = animate.build(board)
@@ -361,11 +379,13 @@ def cmd_animate(argv):
           f"low {tl['tempo']['low']} ms) -> {a.out}")
     for sl, ts in zip(slides, tl["slides"]):
         c = sl.check
-        worst = min(sl.trace_scores, key=lambda t: t["coverage"])
+        worst = max(sl.trace_scores, key=lambda t: t["bad"])
+        fixed = [t["name"] for t in sl.trace_scores if t["corrected"]]
         print(f"  {sl.name}: {len(sl.objects)} objects, built at {ts['built'] / 1000:g} s, "
               f"clears by {ts['end'] / 1000:g} s; scene coverage {c['coverage']:g}, "
               f"spill {c['spill']:g}, unaccounted {c['unaccounted']:g}; "
-              f"weakest trace {worst['name']} {worst['coverage']:g}")
+              f"traces off by {sum(t['bad'] for t in sl.trace_scores)} px, most {worst['name']} "
+              f"{worst['bad']}" + (f"; corrected: {', '.join(fixed)}" if fixed else ""))
         print("    back to front: " + ", ".join(sl.objects[i].name for i in sl.order))
         print("    placed: " + ", ".join(
             f"{o.name} {o.scale:.2f}" + ("" if o.score != o.score else f" ({o.score:.2f})")
@@ -387,8 +407,147 @@ def cmd_animate(argv):
     return 0
 
 
+def _paper_of(img, doc):
+    from .color import paper_color
+    if doc.get("options", {}).get("paper"):
+        return tuple(doc["options"]["paper"])
+    return tuple(int(v) for v in paper_color(img[:, :, :3]))
+
+
+def _report_diff(d, doc, zones):
+    from . import diff as diff_mod
+    c = d["counts"]
+    print(f"  missing {c['missing']}, extra {c['extra']}, wrong colour {c['wrong']}, "
+          f"near {c['near']} (of {c['ink']} ink px)")
+    worst = diff_mod.piece_scores(doc, d)[:8]
+    if worst:
+        print("  worst pieces: " + ", ".join(
+            f"{r['n']} {r['kind']} {r['color'] or ''} {r['bad']}".replace("  ", " ")
+            for r in worst))
+    zs = [z for z in diff_mod.zone_scores(d, zones) if z["bad"]][:6]
+    if zs:
+        print(f"  worst {zones} px zones: " + ", ".join(
+            f"{','.join(str(v) for v in z['zone'])} {z['bad']}" for z in zs))
+
+
+def cmd_diff(argv):
+    from . import diff as diff_mod
+    p = argparse.ArgumentParser(prog="lineart-trace diff",
+                                description="Draw a trace against its source, coloured by what "
+                                            "is wrong, and say where.")
+    p.add_argument("image")
+    p.add_argument("pieces")
+    p.add_argument("-o", "--out", required=True, help="the diff view (PNG) to write")
+    p.add_argument("--region", help="X0,Y0,X1,Y1 to enlarge")
+    p.add_argument("--zones", type=int, default=50, help="side of the scored zones (default 50)")
+    p.add_argument("--no-near", action="store_true", help="leave the near band undrawn")
+    a = p.parse_args(argv)
+    img = _img(a.image)[:, :, :3]
+    try:
+        doc = pieces.load(a.pieces)
+    except ValueError as e:
+        return _fail(str(e))
+    paper = _paper_of(img, doc)
+    d = diff_mod.diff(img, diff_mod.painted(doc, paper), paper)
+    pic, _ = diff_mod.draw_diff(img, d, doc, grid.parse_region(a.region), show_near=not a.no_near)
+    _write_png(a.out, pic)
+    print(f"diff {os.path.basename(a.image)} against {os.path.basename(a.pieces)} -> {a.out}")
+    _report_diff(d, doc, a.zones)
+    return 0
+
+
+def cmd_paths(argv):
+    from . import diff as diff_mod
+    p = argparse.ArgumentParser(prog="lineart-trace paths",
+                                description="Draw only the traced paths, anchors numbered, over "
+                                            "the source's edges.")
+    p.add_argument("image")
+    p.add_argument("pieces")
+    p.add_argument("-o", "--out", required=True, help="the path view (PNG) to write")
+    p.add_argument("--region", help="X0,Y0,X1,Y1 to enlarge")
+    p.add_argument("--only", help="comma-separated piece numbers")
+    a = p.parse_args(argv)
+    img = _img(a.image)[:, :, :3]
+    try:
+        doc = pieces.load(a.pieces)
+    except ValueError as e:
+        return _fail(str(e))
+    only = [int(v) for v in a.only.split(",")] if a.only else None
+    pic, v = diff_mod.draw_paths(img, doc, grid.parse_region(a.region), only)
+    _write_png(a.out, pic)
+    shown = [q for q in doc["pieces"] if only is None or q["n"] in only]
+    print(f"paths {len(shown)} pieces, {sum(len(q['curves']) for q in shown)} anchors -> {a.out}")
+    return 0
+
+
+def cmd_correct(argv):
+    from . import diff as diff_mod, pathfinder
+    from .compose import trace_patch
+    p = argparse.ArgumentParser(prog="lineart-trace correct",
+                                description="Apply a correction (pathfinder edits) to a trace's "
+                                            "pieces, reporting what each edit changed.")
+    p.add_argument("image")
+    p.add_argument("pieces")
+    p.add_argument("correction", nargs="?")
+    p.add_argument("-o", "--out", help="the corrected pieces (JSON) to write")
+    p.add_argument("--template", action="store_true",
+                   help="print an empty correction bound to these pieces")
+    p.add_argument("--view", help="the diff view of the result (PNG)")
+    p.add_argument("--pieces-view", help="the corrected pieces numbered (PNG), to write the next edit")
+    p.add_argument("--region", help="X0,Y0,X1,Y1 to enlarge in the views")
+    a = p.parse_args(argv)
+    img = _img(a.image)[:, :, :3]
+    try:
+        doc = pieces.load(a.pieces)
+    except ValueError as e:
+        return _fail(str(e))
+    if a.template:
+        print(json.dumps(pathfinder.template(doc), indent=1))
+        return 0
+    if not a.correction or not a.out:
+        return _fail("give a correction file and -o, or --template")
+    corr = _load_json(a.correction)
+    paper = _paper_of(img, doc)
+    opts = {k: v for k, v in doc.get("options", {}).items() if k not in ("via", "paper")}
+
+    def retrace(settings):
+        kw = {**opts, **settings}
+        if doc.get("options", {}).get("via") == "object":
+            return trace_patch(img, paper, **kw)
+        return trace_image(img, **kw)
+
+    judge = lambda dd: diff_mod.diff(img, diff_mod.painted(dd, paper), paper)["counts"]
+    try:
+        out, reps = pathfinder.apply(doc, corr, retrace, judge, source=img)
+    except ValueError as e:
+        return _fail(str(e))
+    pieces.save(out, a.out)
+    print(f"correct {len(reps)} edits: {doc['count']} pieces -> {out['count']}, "
+          f"sha256 {out['sha256'][:12]} -> {a.out}")
+    first = judge(doc)
+    print(f"  before: missing {first['missing']}, extra {first['extra']}, "
+          f"wrong colour {first['wrong']}, near {first['near']}")
+    for r in reps:
+        ch = r["change"]
+        print(f"  {r['edit']} {r['op']}: missing {ch['missing']:+d}, extra {ch['extra']:+d}, "
+              f"wrong colour {ch['wrong']:+d}, near {ch['near']:+d} ({r['count']} pieces)")
+    if a.view:
+        d = diff_mod.diff(img, diff_mod.painted(out, paper), paper)
+        pic, _ = diff_mod.draw_diff(img, d, out, grid.parse_region(a.region))
+        _write_png(a.view, pic)
+        print(f"view -> {a.view}")
+    if a.pieces_view:
+        pic, v = grid.grid_view(draw.fade(img), grid.parse_region(a.region))
+        before = pic.copy()
+        draw.draw_pieces(pic, v, out)
+        _write_png(a.pieces_view, draw.keep_margins(pic, before, v))
+        print(f"pieces view -> {a.pieces_view}")
+    return 0
+
+
 COMMANDS = {"grid": cmd_grid, "pieces": cmd_pieces, "name": cmd_name,
-            "edges": cmd_edges, "fit": cmd_fit, "atlas": cmd_atlas, "animate": cmd_animate}
+            "edges": cmd_edges, "fit": cmd_fit, "atlas": cmd_atlas, "animate": cmd_animate,
+            "diff": cmd_diff, "paths": cmd_paths, "correct": cmd_correct}
 
 
 def run(name, argv):

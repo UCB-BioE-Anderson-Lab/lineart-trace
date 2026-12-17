@@ -477,6 +477,47 @@ pixels showed ink where the drawing has paper; and the pupil was missing.
   shows no seam and no dropped piece the reader can see at the picture's
   intended size, and say what remains.
 
+**Built (2026-12-16).** What the measurements led to, beyond the list above:
+
+- **Outline tracing.** The largest gain was not an edit but a way of tracing:
+  `mode: "outline"` traces every ink as filled shapes on its true edge, the
+  way an illustration program traces, instead of line work as stroked
+  centrelines. Coloured inks are grown `under` pixels (default 2) beneath the
+  darkest ink and painted first, the darkest on top, so a coloured fill can
+  never show a seam against its outline; an edge pixel belongs to an ink only
+  where it is at least half that ink along the paper to ink line, so text is
+  not made bold. Object tracing for a storyboard uses it by default, at twice
+  size. Over the 49 objects of the C6 comic, against the centreline trace at
+  three times size, measured by the diff view: missing ink 2,056 to 124,
+  added ink 535 to 0, wrong colour 678 to 2, near edges 3,601 to 918; the
+  SVG 1 MB to 319 KB, tracing 53 s to 7 s. Outline traces carry a trap of
+  half a pixel, not one.
+- **Inks.** Merging is measured in true Lab (OpenCV's 8 bit Lab stretches
+  lightness by 255/100, which put the scientist's two blacks 30 apart instead
+  of 11.6). A pixel deep inside a shape is given to the nearest ink by
+  colour; only the antialiased fringe is given by its distance to each paper
+  to ink line. Otherwise a flat grey, which lies on the paper to black line,
+  was split between grey and black by the picture's grain and came out
+  riddled with holes.
+- **The diff view's counts** leave out the source's own antialiased edges,
+  which are blends in the source too, of ink with paper or of one ink with
+  another: a fault is counted at least a pixel inside, and colour is judged
+  a pixel away from any edge. Before this, the 1 px blend where orange meets
+  its outline counted as 1,239 pixels of wrong colour.
+- **Commands.** `diff IMAGE PIECES` draws the diff view and prints the counts,
+  the worst pieces and the worst zones; `paths IMAGE PIECES` the path view;
+  `correct IMAGE PIECES CORRECTION` applies a correction
+  (`lineart.correction/1`) and prints each edit's change in the counts;
+  `correct --template` prints an empty one bound to the pieces; `animate
+  --export SLIDE.OBJECT` writes one storyboard object's picture and pieces to
+  correct. In a storyboard an object's `trace` gives its settings and its
+  `correction` names a correction file, applied when the comic is built.
+- **Edits added to the list:** *recolor*, with `"source"` taking the
+  picture's own colour inside the piece, which on a hole fills it (a grey
+  patch the tracer took for paper); and *retrace*, a zone traced again with
+  other settings, in which pieces wholly inside the zone are swapped whole
+  and only a piece across its edge is cut there and refitted.
+
 **Done when** the C6 comic's objects trace with no paper showing through ink
 except along the outer edge of the drawing (the scientist's: from 350 pixels
 to under 20), the scientist's hair is one region with its two highlights as
@@ -484,6 +525,20 @@ holes, a correction written against one trace is refused against another,
 and every edit's effect is a number in the diff view. *Enforced by* tests on a
 drawn fixture with abutting regions of near-identical inks, a highlight and a
 small dot, each test seen red under a deliberate break before it is relied on.
+
+**Met (2026-12-16)**, measured by the diff view: the bench scientist (the
+one measured above) traces with 9 pixels missing, all along the bottom edge
+where her picture is cut off, none added, and two inks; the plates
+scientist's hair is one region whose holes include its two highlights (the
+region is all her connected black, so it has 14 holes in all), and the grey
+patch at her elbow that the tracer left as a hole is filled by a one edit
+correction (missing 51 to 12); that correction was refused once the tracer
+changed and was rewritten against the new pieces. The comic's seven slides
+are off by 87 pixels in all. `tests/test_correction.py` (20 tests) runs on a
+drawn fixture with grain; each of 14 deliberate breaks (merging off, interior
+pixels by line, the hash unchecked, no trap, outline mode ignored, the wrong
+colour threshold out of reach, each edit disabled in turn, the diff blind to
+missing ink) turned at least one test red.
 
 ---
 
@@ -538,9 +593,8 @@ The package began as phase 0: a high-quality tracer with round-trip
 measurement, a labelled corpus, and a style-free SVG emitter. Since then the
 grid view, numbered candidates (pieces and edges), naming, readings, their
 fit and the second look of §3.10 and §3.16 have been built, and the staged
-comic of §3.12.1 (atlas sheets to one animated SVG). Correcting a trace by
-eye (§3.17) is specified and not built, and neither is the scene model
-of phase 1. Phase 0 survives as
+comic of §3.12.1 (atlas sheets to one animated SVG), and correcting a trace by
+eye (§3.17). The scene model of phase 1 is not built. Phase 0 survives as
 §3.10 (ingest) and §3.14 (verification), and its measurement discipline —
 every claim backed by a number, every rejected approach recorded — is the
 standard the rest of the toolkit should be held to. See

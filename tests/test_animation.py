@@ -93,7 +93,7 @@ def test_the_placed_objects_reproduce_the_scene(slide):
 
 def test_every_object_traces_to_its_ink(slide):
     for t in slide.trace_scores:
-        assert t["coverage"] >= 0.97, t
+        assert t["bad"] <= 10, t
 
 
 def test_a_solid_shape_traces_solid():

@@ -1,0 +1,48 @@
+{
+  "schema": "clotho.sharable/1",
+  "id": "lineart.diff",
+  "type": "function",
+  "name": "Show where a trace differs from its picture",
+  "description": "paint a trace's pieces and compare them with the picture they were traced from, drawing the picture faded under the grid with the differences coloured: ink the trace misses (red), ink it adds on paper (magenta), ink of the wrong colour (orange), and edges one to three pixels off (yellow); the pieces most at fault are numbered, and the counts, the worst pieces and the worst zones are printed",
+  "phrases": [
+    "where is my trace wrong",
+    "show the difference between the trace and the original",
+    "find the white lines and halos in a trace",
+    "which piece of the trace is off",
+    "score a trace against its source picture"
+  ],
+  "tags": [
+    "diff",
+    "trace",
+    "check",
+    "correction",
+    "vision"
+  ],
+  "noun": "trace",
+  "verb": "compare",
+  "entry": "lineart-trace",
+  "requires": [
+    {
+      "path": "lineart_trace/diff.py",
+      "note": "the comparison, its categories and the two views"
+    },
+    {
+      "path": "lineart_trace/pieces.py",
+      "note": "the pieces file and its painting"
+    }
+  ],
+  "returns": "the diff view (PNG) at -o, and on stdout the pixel counts of each kind of difference, the worst pieces with their colour and count, and the worst zones of --zones pixels",
+  "examples": [
+    {
+      "input": [
+        "diff",
+        "tests/fixtures/correct-demo.png",
+        "tests/fixtures/correct-demo.pieces.json",
+        "-o",
+        "/tmp/lineart-diff.png"
+      ],
+      "output": "diff correct-demo.png against correct-demo.pieces.json -> /tmp/lineart-diff.png\n  missing 2671, extra 0, wrong colour 0, near 25 (of 15457 ink px)\n  worst pieces: 1 region #282d2e 2669, 5 region #282d2e 2\n  worst 50 px zones: 150,100,200,150 991, 150,150,200,200 646, 200,100,250,150 632, 200,150,250,200 400, 100,50,150,100 1, 100,100,150,150 1"
+    }
+  ],
+  "notes": "The counts leave out the picture's own antialiased edges, which are blends there too; a fault is counted at least a pixel inside the ink or the paper, and colour is judged a pixel away from any edge. The near band is for looking at, not a fault. In the example the grey disc was deleted from the pieces, so its whole area shows as missing and piece 1, the ring around it, is named as at fault. Spec 3.17."
+}

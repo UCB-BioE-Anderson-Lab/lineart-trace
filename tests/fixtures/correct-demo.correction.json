@@ -1,0 +1,16 @@
+{
+ "schema": "lineart.correction/1",
+ "trace": {
+  "sha256": "d7f02a918b32e29a75f19fa6c60c0da33a7549e9458dbda7388b2fe5737688cf",
+  "count": 7
+ },
+ "edits": [
+  {
+   "op": "recolor",
+   "pieces": [
+    2
+   ],
+   "color": "source"
+  }
+ ]
+}

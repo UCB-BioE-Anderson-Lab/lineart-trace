@@ -32,7 +32,7 @@ import numpy as np
 from .trace import trace_image
 
 __all__ = ["Placed", "ink_of", "register", "register_all", "clip_to_scene", "silhouette", "depth_order", "paint", "check",
-           "trace_object"]
+           "trace_object", "trace_patch"]
 
 
 @dataclass
@@ -280,28 +280,45 @@ def check(objects: List[Placed], order: List[int], scene: np.ndarray, paper) -> 
             "unaccounted": round(unaccounted, 3), "painted": painted}
 
 
-def trace_object(o: Placed, paper, error: float = 1.0, upscale: int = 3, **kw):
+def trace_object(o: Placed, paper, error: float = 1.0, upscale: int = 2, **kw):
     """The object's TraceResult, traced in colour from its patch, in the patch's pixels.
+
+    Traced in outline mode (spec 3.17): every ink as filled shapes on its true
+    edge, coloured inks grown under the darkest one, near-identical inks
+    merged first, written with a half pixel trap. Measured on the 49 objects
+    of the C6 comic against the centreline trace this replaced: paper showing
+    through ink 1,410 px to 85, ink over paper 636 to 56, a quarter the SVG,
+    a tenth the time. Centreline tracing drew a tapering line or a hair curl
+    at one width and left seams between abutting fills.
 
     The patch is framed in a wide paper margin first: the tracer takes the
     commonest colour for the paper, and a patch cropped tight round a solid
     object (a black phone, a dark chair) is mostly ink, which it would read
-    inside out. It is then enlarged `upscale` times (cubic) before tracing:
-    an object on an atlas sheet is a few hundred pixels across, its lines two
-    or three pixels wide, and traced at that size letters lose their counters
-    and hair turns to blobs. Short dead ends are kept (``prune=1``, ends
-    extended): the tracer's default pruning, sized for scanned drawings, cuts
-    the tail off a p and the bar off an F at this scale.
+    inside out. It is enlarged `upscale` times (cubic) before tracing, so
+    curves are fitted to a smooth edge rather than a staircase of pixels.
     Lighting is not flattened (``flatten=False``): an atlas is drawn, not
-    photographed, and flattening hollows a large solid shape (a dark chair
-    traced as its outline).
+    photographed, and flattening hollows a large solid shape. Any other
+    tracing setting may be passed, for one object or a zone (spec 3.17).
     """
+    kw.setdefault("mode", "outline")
     kw.setdefault("flatten", False)
-    kw.setdefault("prune", 1.0)
-    kw.setdefault("extend_ends", True)
-    h, w = o.patch.shape[:2]
+    if kw["mode"] == "centreline":
+        kw.setdefault("prune", 1.0)
+        kw.setdefault("extend_ends", True)
+    return trace_patch(o.patch, paper, error, upscale, **kw)
+
+
+def trace_patch(patch: np.ndarray, paper, error: float = 1.0, upscale: int = 2, **kw):
+    """`trace_object` on a bare picture: framed in paper, enlarged, traced, brought back.
+
+    The pieces of an exported object (``animate --export``) record that they
+    came this way, so a correction's ``retrace`` traces them the same way.
+    """
+    kw.setdefault("mode", "outline")
+    kw.setdefault("flatten", False)
+    h, w = patch.shape[:2]
     m = max(20, (max(h, w) + 1) // 2)
-    framed = cv2.copyMakeBorder(o.patch, m, m, m, m, cv2.BORDER_CONSTANT,
+    framed = cv2.copyMakeBorder(patch, m, m, m, m, cv2.BORDER_CONSTANT,
                                 value=tuple(int(v) for v in paper))
     k = max(1, int(upscale))
     if k > 1:

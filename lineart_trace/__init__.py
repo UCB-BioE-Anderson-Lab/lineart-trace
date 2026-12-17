@@ -35,4 +35,4 @@ __all__ = [
     "rasterize", "render", "flatten_path", "flatten_cubic",
     "compare", "coverage", "distance_stats",
 ]
-__version__ = "0.4.0"
+__version__ = "0.5.0"

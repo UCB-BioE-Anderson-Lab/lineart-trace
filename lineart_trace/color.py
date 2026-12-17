@@ -30,6 +30,14 @@ __all__ = ["Layer", "Region", "paper_color", "ink_distance", "ink_mask",
 
 # Anything closer than this in Lab is the same pen as far as the eye cares.
 SAME_PEN = 20.0
+# Inks found closer than this (true Lab units) are merged into one (spec
+# 3.17): an image model's single black comes out as two blacks 11.6 apart, and a trace that
+# keeps both builds one dark shape as a patchwork whose seams show as paper.
+MERGE_INKS = 14.0
+# A minor ink lying within this of the segment between two others is their
+# blend along a shared edge (orange shading to black under an outline), not
+# an ink of its own.
+BLEND_INK = 8.0
 
 
 @dataclass
@@ -219,16 +227,74 @@ def _kmeans(samples, k, seed=0):
     return labels.ravel(), centres
 
 
+def _consolidate(sample, centres, merge, blend):
+    """Merge near-identical ink centres, and drop centres that are blends of two others."""
+    # Judged in true Lab units: OpenCV's 8 bit Lab stretches lightness by
+    # 255/100, which would make two blacks 11.6 apart look 30 apart.
+    k = np.array([100.0 / 255.0, 1.0, 1.0], np.float32)
+    cs = [np.asarray(c, np.float32) * k for c in centres]
+    if len(cs) < 2:
+        return centres
+    sample = np.asarray(sample, np.float32) * k
+    lb = np.linalg.norm(sample[:, None, :] - np.stack(cs)[None], axis=2).argmin(1)
+    w = [float((lb == i).sum()) for i in range(len(cs))]
+    changed = True
+    while changed and len(cs) > 1:
+        changed = False
+        if merge > 0:
+            best = None
+            for i in range(len(cs)):
+                for j in range(i + 1, len(cs)):
+                    d = float(np.linalg.norm(cs[i] - cs[j]))
+                    if d < merge and (best is None or d < best[0]):
+                        best = (d, i, j)
+            if best:
+                _, i, j = best
+                tot = max(w[i] + w[j], 1.0)
+                cs[i] = (cs[i] * w[i] + cs[j] * w[j]) / tot
+                w[i] = tot
+                del cs[j], w[j]
+                changed = True
+                continue
+        if blend > 0 and len(cs) > 2:
+            for m in sorted(range(len(cs)), key=lambda i: w[i]):
+                hit = None
+                for a in range(len(cs)):
+                    for b in range(a + 1, len(cs)):
+                        if m in (a, b) or w[m] * 3 > min(w[a], w[b]):
+                            continue
+                        ab = cs[b] - cs[a]
+                        t = float(np.clip((cs[m] - cs[a]) @ ab / max(float(ab @ ab), 1e-9),
+                                          0.05, 0.95))
+                        if float(np.linalg.norm(cs[m] - cs[a] - t * ab)) < blend:
+                            hit = a if t < 0.5 else b
+                            break
+                    if hit is not None:
+                        break
+                if hit is not None:
+                    w[hit] += w[m]
+                    del cs[m], w[m]
+                    changed = True
+                    break
+    return (np.stack(cs) / k).astype(np.float32)
+
+
 def separate_colors(img: np.ndarray, k: int = 0, mask: Optional[np.ndarray] = None,
                     min_pixels: int = 40, max_k: int = 8,
                     same_pen: float = SAME_PEN,
-                    min_component: int = 12) -> List[Layer]:
+                    min_component: int = 12, merge: float = MERGE_INKS,
+                    blend: float = BLEND_INK) -> List[Layer]:
     """Split the ink into one Layer per pen.
 
     `k` is the number of ink colours; 0 or negative picks it automatically by
     adding clusters until every ink pixel is within `same_pen` of its cluster
     colour, which is roughly the point where a person stops calling two
     samples the same pen.
+
+    When the number is picked automatically, inks closer than `merge` are
+    merged, and a minor ink lying within `blend` of the segment between two
+    others (their mix along a shared edge) is folded into the nearer; 0
+    turns either off.
 
     `min_component` drops islands smaller than that from each layer. Along the
     edge of a dark stroke the antialiased pixels shade off towards the paper,
@@ -283,6 +349,7 @@ def separate_colors(img: np.ndarray, k: int = 0, mask: Optional[np.ndarray] = No
                 centres = cs
                 if np.percentile(spread, 90) <= same_pen:
                     break
+            centres = _consolidate(sample, centres, merge, blend)
         # Assign every ink pixel, fringe included, to a pen -- but by distance
         # to the PAPER-to-pen SEGMENT, not to the pen's own colour.
         #
@@ -304,6 +371,14 @@ def separate_colors(img: np.ndarray, k: int = 0, mask: Optional[np.ndarray] = No
             denom = float(ab @ ab)
             t = np.clip(rel @ ab / max(denom, 1e-9), 0.0, 1.0)[:, None]
             dist[:, i] = np.linalg.norm(rel - t * ab, axis=1)
+        # A pixel deep inside a shape is no blend with the paper, so it goes
+        # to the nearest pen by colour. Otherwise a flat grey, which lies on
+        # the paper-to-black segment, is split between grey and black by the
+        # grain of the picture and comes out riddled with black holes.
+        inside = depth >= 1.5
+        if inside.any():
+            near = np.linalg.norm(ink_lab[inside][:, None, :] - centres[None, :, :], axis=2)
+            dist[inside] = near
         labels = dist.argmin(axis=1).astype(np.int32)
 
     layers = []
