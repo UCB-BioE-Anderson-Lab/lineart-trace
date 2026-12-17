@@ -1,0 +1,96 @@
+---
+name: stage-a-comic
+description: Turn atlas sheets from an image model (one sheet per slide, crop-marked cells, cell 00 the finished scene and each later cell one object) into one looping animated SVG in which each slide's objects appear in sequence, the scene holds, then clears. Use for comic-style staged builds, homepage explainers, or any "objects appear one after another" animation made from drawn pieces.
+---
+
+# Stage a comic from atlas sheets
+
+A staged comic is slides whose objects appear one by one, hold, then clear.
+The pictures come as atlas sheets; the toolkit cuts them, places each object
+in its scene, reads depth from the scene, traces every object, and times it
+all on one clock (docs/spec.md, section 3.12.1). Your part is the storyboard,
+and checking every measurement by eye before trusting it.
+
+Run commands from the repository root as `bin/lineart-trace ...`.
+
+## Ask for the sheets this way
+
+One sheet per slide. Cell 00 is the finished scene; cells 01, 02, ... are
+the objects in the order they should appear, each drawn at roughly the scene's
+size and where it sits in the scene. Every cell framed by four L shaped crop
+marks. Ask for clean flat line art, not shading: it traces cleanly.
+
+## The procedure
+
+1. **Cut each sheet and count its cells.**
+
+       bin/lineart-trace atlas SHEET.png -o cells/ --view cells.png
+
+   Look at `cells.png`. Count the cells on the sheet yourself; the marks an
+   image model draws are uneven and a sheet can cut into fewer cells than it
+   has (two rows merged into one tall cell). If the count is wrong, read the
+   cell boxes off the grid (`bin/lineart-trace grid SHEET.png --ruler`, see
+   the read-by-eye skill) and put them in the storyboard as `cells`.
+
+2. **Write the storyboard.** One slide per sheet, objects in cell order, each
+   with a dotted name of what it is (`scientist`, `speech`, `tube-rack`):
+
+       {"schema": "lineart.storyboard/1", "title": "...", "frame": [960, 600],
+        "slides": [
+          {"name": "request", "sheet": "sheets/1-request.png", "expect": 8,
+           "objects": [{"name": "scientist"}, {"name": "chair"}, ...,
+                       {"name": "speech", "after": "medium"}]}]}
+
+   Always give `expect` (the number of cells, scene included): a sheet that
+   cuts differently then fails instead of animating the wrong pieces.
+
+3. **Time it in words.** `after` is the wait before an object appears,
+   `hold` the wait once the slide is built:
+
+   - `high` 250 ms: the default gap between objects while a scene builds.
+   - `medium` 750 ms: before an object the eye should go to, usually the
+     last one, the anomaly that pulls the eye.
+   - `low` 5000 ms: the default hold on a built scene before it clears.
+   - or milliseconds (`400`). `"with": true` appears with the one before.
+     A storyboard's `tempo` block may redefine the three words.
+
+4. **Build, with the check pictures.**
+
+       bin/lineart-trace animate storyboard.json -o comic.svg --checks checks/ --stills stills/
+
+   The report gives, per slide, scene coverage, spill, unaccounted ink, the
+   weakest trace, the depth order, and each placement's scale and match score.
+   A match score under about 0.5 is a placement to look at.
+
+5. **Look at every check picture.** Each is the scene beside the placed
+   objects. Things to look for, and their correction on the object:
+
+   | You see | Correct with |
+   |---|---|
+   | an object in the wrong place or size | `"box": [x0, y0, x1, y1]`, its ink's box in the scene read off the grid |
+   | still wrong after `box` | `"place": [x, y, scale]` |
+   | the sheet drew the object's parts in another arrangement (a tick and a cross further apart) | `"from_scene": [[x0, y0, x1, y1], ...]`, taken from the scene itself |
+   | an object behind something it should be in front of (a pipette in a hand) | `"front": true` or `"back": true` |
+   | a grid or open line work hides what it is drawn over | `"backing": false` |
+   | an object drawn with parts the scene does not show | `"clip": true` |
+
+   Draw the scene under a 20 px grid (`bin/lineart-trace grid scene.png
+   --step 20`) to read boxes. Rebuild and look again until every slide
+   matches. Never edit the SVG.
+
+6. **Watch it play.** Open the SVG in a browser and let it run through one
+   whole cycle. Seeking paused CSS animations in a browser can leave ghosts of
+   an earlier slide on screen; judge by playing, not by seeking.
+
+## What goes wrong
+
+- **A sheet cuts into the wrong number of cells.** Give `cells` read by eye.
+- **Sparse objects (a shelf, an arrow, a grid) place badly alone.** The
+  sheet's common mapping usually fixes them; when it does not, `box`.
+- **Text or hair looks rough.** Objects are traced at three times size with
+  short ends kept; if a specific object is still rough, the sheet's drawing is
+  too small: ask for that object larger.
+- **A solid shape comes out as an outline.** Object tracing does not flatten
+  lighting; if you trace by hand, pass `flatten=False`.
+- **The file is large** (about 1 MB for seven slides): every object is traced
+  in full colour at three times size.

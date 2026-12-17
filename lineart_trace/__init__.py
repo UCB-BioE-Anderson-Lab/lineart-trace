@@ -2,7 +2,8 @@
 
 Today: centreline vectorisation of line art into SVG cubic Beziers, and
 reading by eye and naming (the grid view, numbered pieces and edges, readings
-and their fit, namings bound to their trace).
+and their fit, namings bound to their trace), and staged comics from atlas
+sheets (atlas, compose, timeline, animate).
 See docs/spec.md for the toolkit these are the first components of.
 """
 from .binarize import (binarize, despeckle, flatten_background, has_chroma,
@@ -15,12 +16,13 @@ from .metrics import compare, coverage, distance_stats
 from .raster import flatten_cubic, flatten_path, rasterize, render
 from .regions import region_contours, split_fills, stroke_width_of, thinness
 from .thinning import crossing_number, neighbour_count, skeletonize, thin_redundant
-from . import draw, edges, grid, naming, pieces, reading
+from . import animate, atlas, compose, draw, edges, grid, naming, pieces, reading, timeline
 from .trace import (FillPath, StrokePath, TraceResult, trace_file, trace_image,
                     trace_mask)
 
 __all__ = [
     "grid", "draw", "edges", "naming", "pieces", "reading",
+    "atlas", "compose", "timeline", "animate",
     "TraceResult", "StrokePath", "FillPath",
     "trace_file", "trace_image", "trace_mask",
     "binarize", "despeckle", "flatten_background", "to_gray", "has_chroma",
@@ -33,4 +35,4 @@ __all__ = [
     "rasterize", "render", "flatten_path", "flatten_cubic",
     "compare", "coverage", "distance_stats",
 ]
-__version__ = "0.3.0"
+__version__ = "0.4.0"

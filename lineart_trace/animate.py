@@ -1,0 +1,246 @@
+"""A staged comic: atlas sheets plus a storyboard, made into one looping animated SVG.
+
+The storyboard (JSON) names the slides in order, each with its atlas sheet and
+its objects in the order they appear, and the timings in the vocabulary of
+`timeline` (high, medium, low, or milliseconds):
+
+    {"schema": "lineart.storyboard/1",
+     "frame": [960, 600],
+     "tempo": {"high": 250, "medium": 750, "low": 5000},
+     "slides": [
+       {"name": "request", "sheet": "sheets/request.png",
+        "objects": [{"name": "scientist"}, {"name": "chair"}, ...,
+                    {"name": "speech", "after": "medium"}],
+        "hold": "low"}]}
+
+A slide's objects are its sheet's cells 01, 02, ... in order; an object may
+name its ``cell`` instead. ``cells`` on a slide gives the cell boxes read by
+eye (``[[x0, y0, x1, y1], ...]``, cell 00 first) where the crop marks cannot
+be found by measurement, and ``expect`` the number of cells the sheet must
+have, so a sheet cut wrongly fails instead of animating the wrong pieces.
+
+Placement is measured, then checked by eye on the slide's check picture. A
+wrong one is corrected on the object with ``"box": [x0, y0, x1, y1]``, its ink's
+box in the scene read off the grid (the match then refines it), or outright
+with ``"place": [x, y, scale]``. Where the sheet drew an object's parts in a
+different arrangement from the scene (a tick and a cross further apart),
+``"from_scene": [[x0, y0, x1, y1], ...]`` takes the object from the finished
+scene itself, inside those boxes. An object drawn with more than the scene shows
+(a cabinet the scene has no room for) takes ``"clip": true``: its ink is kept
+only where the scene has ink. Depth is measured too; ``"front": true`` or
+``"back": true`` overrides it (a pipette held in a gloved hand, which the
+measurement puts behind the person holding it). ``"backing": false`` drops
+the paper backing, for open line work drawn over something (a grid over a
+dish), whose filled outline would hide what it is drawn over.
+
+For every slide: cut the sheet, place each object in the scene
+(`compose.register`), read the depth order from the scene
+(`compose.depth_order`), trace each object in colour with a backing in the
+paper colour, and check the assembly against cell 00. The output is one SVG:
+every slide in its own group, scaled to the frame; every object a group
+marked ``data-part="<slide>.<object>"`` with a CSS animation that fades it in
+at its time and out when its slide clears, on one clock for the whole cycle.
+Under ``prefers-reduced-motion`` nothing moves and the first slide is shown
+finished. Each slide's finished scene is also written as a still.
+"""
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+import cv2
+import numpy as np
+
+from . import atlas, compose, pieces, timeline
+from .pieces import render_carved
+from .color import to_hex
+from .fitting import fit_curve
+from .metrics import compare
+from .regions import region_contours
+from .trace import _path_d
+
+__all__ = ["Slide", "build_slide", "build", "to_svg", "load_board"]
+
+
+@dataclass
+class Slide:
+    name: str
+    size: tuple                       # scene cell (w, h)
+    paper: tuple                      # BGR
+    objects: List[compose.Placed]
+    order: List[int]                  # back to front, indices into objects
+    evidence: List[Dict]
+    check: Dict
+    traces: List = field(default_factory=list)
+    trace_scores: List[Dict] = field(default_factory=list)
+
+
+def load_board(path: str) -> Dict:
+    with open(path) as f:
+        board = json.load(f)
+    board["_dir"] = os.path.dirname(os.path.abspath(path))
+    return board
+
+
+def _cells(img, spec: Dict) -> List[atlas.Cell]:
+    if spec.get("cells"):
+        cells = [atlas.Cell(i, *map(int, b)) for i, b in enumerate(spec["cells"])]
+    else:
+        cells = atlas.find_cells(img)
+    want = spec.get("expect")
+    if want is not None and len(cells) != want:
+        raise ValueError(f"slide {spec['name']}: the sheet cut into {len(cells)} cells, the "
+                         f"storyboard expects {want}; read the cell boxes by eye and give them "
+                         f"as 'cells'")
+    need = 1 + max(o.get("cell", i + 1) for i, o in enumerate(spec["objects"]))
+    if len(cells) < need:
+        raise ValueError(f"slide {spec['name']}: {len(cells)} cells, but its objects need {need}")
+    return cells
+
+
+def build_slide(spec: Dict, base_dir: str = ".", trace: bool = True) -> Slide:
+    path = spec["sheet"] if os.path.isabs(spec["sheet"]) else os.path.join(base_dir, spec["sheet"])
+    img = cv2.imread(path)
+    if img is None:
+        raise ValueError(f"slide {spec['name']}: cannot read {path}")
+    cells = _cells(img, spec)
+    pics = atlas.cut(img, cells)
+    paper = atlas.paper_of(img)
+    scene = pics[0]
+    SH, SW = scene.shape[:2]
+    crops = []
+    for i, o in enumerate(spec["objects"]):
+        n = o.get("cell", i + 1)
+        if o.get("from_scene"):
+            # the atlas drawing does not fit the scene (its parts sit differently):
+            # take the object from the finished scene itself, inside the given boxes
+            src = np.full_like(scene, paper)
+            for bx0, by0, bx1, by1 in o["from_scene"]:
+                src[by0:by1, bx0:bx1] = scene[by0:by1, bx0:bx1]
+            got = compose.crop_object(src, paper)
+            if got is None:
+                raise ValueError(f"slide {spec['name']}: {o['name']}: no ink in from_scene")
+            crops.append((0, o["name"], got))
+            continue
+        got = compose.crop_object(pics[n], paper)
+        if got is None:
+            raise ValueError(f"slide {spec['name']}: cell {n} ({o['name']}) is empty")
+        crops.append((n, o["name"], got))
+    places, mapping = compose.register_all(scene, [(g[0], g[2], g[3]) for _, _, g in crops])
+    for i, o in enumerate(spec["objects"]):
+        if o.get("from_scene"):                  # already where it belongs, at scale 1
+            _, _, (_, _, x0, y0) = crops[i]
+            places[i] = (float(x0), float(y0), 1.0, 1.0)
+        elif o.get("place"):                     # read by eye, overriding the measurement
+            x, y, s_ = (float(v) for v in o["place"])
+            places[i] = (x, y, s_, float("nan"))
+        elif o.get("box"):
+            # the object's ink box in the scene, read off the grid: it gives the
+            # scale and corner, then the match refines both a little
+            bx0, by0, bx1, by1 = (float(v) for v in o["box"])
+            patch, ink = crops[i][2][0], crops[i][2][1]
+            ys, xs = np.nonzero(ink)
+            iw, ih = xs.max() - xs.min() + 1, ys.max() - ys.min() + 1
+            s0 = ((bx1 - bx0) / iw + (by1 - by0) / ih) / 2
+            gx, gy = bx0 - xs.min() * s0, by0 - ys.min() * s0
+            places[i] = compose.register(scene, patch, (gx, gy), 8,
+                                         np.arange(s0 - 0.03, s0 + 0.0301, 0.01))
+    objs = []
+    for spec_o, (n, name, (patch, ink, _, _)), (x, y, s, sc) in zip(spec["objects"], crops, places):
+        o = compose.Placed(n, name, patch, ink, compose.silhouette(ink), x, y, s, sc)
+        if spec_o.get("clip"):
+            compose.clip_to_scene(o, scene, paper)
+        if spec_o.get("backing") is False:
+            # open line work (a grid over a dish): no paper backing, its lines only
+            o.sil = cv2.dilate(o.ink, np.ones((3, 3), np.uint8))
+            o.extra["backing"] = False
+        objs.append(o)
+    order, evidence = compose.depth_order(objs, scene, paper)
+    # depth read by eye: "front" goes on top, "back" to the bottom
+    order = ([i for i in order if spec["objects"][i].get("back")]
+             + [i for i in order if not spec["objects"][i].get("back")
+                and not spec["objects"][i].get("front")]
+             + [i for i in order if spec["objects"][i].get("front")])
+    chk = compose.check(objs, order, scene, paper)
+    sl = Slide(spec["name"], (SW, SH), paper, objs, order, evidence, chk)
+    sl.mapping = mapping
+    sl.scene = scene
+    if trace:
+        for o in objs:
+            res = compose.trace_object(o, paper)
+            sl.traces.append(res)
+            h, w = o.patch.shape[:2]
+            # painted as an SVG viewer paints it (holes carved, not filled with paper)
+            back = render_carved(pieces.document(res))
+            m = compare(o.ink, compose.ink_of(back, (255, 255, 255)))
+            sl.trace_scores.append({"name": o.name, "coverage": round(m["coverage"], 3),
+                                    "spill": round(m["spill"], 3)})
+    return sl
+
+
+def build(board: Dict, trace: bool = True) -> List[Slide]:
+    return [build_slide(s, board.get("_dir", "."), trace) for s in board["slides"]]
+
+
+def _backing(o: compose.Placed, fill: str) -> str:
+    loops = region_contours(o.sil, 16)
+    ds = []
+    for group in loops:
+        outer = group[0]
+        c = fit_curve(outer, 1.0, closed=True)
+        if c:
+            ds.append(_path_d(c, 1.0, 0.0, 0.0, 1, True))
+    return f'<path class="back" fill="{fill}" stroke="none" d="{" ".join(ds)}"/>' if ds else ""
+
+
+def _slide_body(sl: Slide, prefix: str, anim: Optional[List[str]] = None) -> str:
+    paper = to_hex(sl.paper)
+    out = []
+    for k, i in enumerate(sl.order):
+        o = sl.objects[i]
+        res = sl.traces[i]
+        cls = f' class="o {anim[i]}"' if anim else ""
+        out.append(f'<g{cls} data-part="{prefix}.{o.name}" data-cell="{o.n:02d}" '
+                   f'transform="translate({o.x:.1f} {o.y:.1f}) scale({o.scale:.4f})">'
+                   f'{_backing(o, paper) if o.extra.get("backing", True) else ""}{res.to_svg_group(1.0, 0, 0, "#17212b")}</g>')
+    return "".join(out)
+
+
+def to_svg(board: Dict, slides: List[Slide]) -> str:
+    """The whole cycle as one animated SVG."""
+    W, H = board.get("frame", [960, 600])
+    tl = timeline.build(board)
+    paper = to_hex(slides[0].paper) if slides else "#ffffff"
+    css = [f".o{{opacity:0;animation-duration:{tl['cycle']}ms;"
+           f"animation-iteration-count:infinite;animation-timing-function:linear}}"]
+    groups = []
+    for si, (sl, tsl) in enumerate(zip(slides, tl["slides"])):
+        anim = [""] * len(sl.objects)
+        for i, (o, to) in enumerate(zip(sl.objects, tsl["objects"])):
+            nm = f"k{si}_{i}"
+            anim[i] = nm
+            css.append(timeline.keyframes(nm, to["at"], tsl["end"], tl["cycle"],
+                                          tl["appear"], tl["clear"]))
+            css.append(f".{nm}{{animation-name:{nm}}}")
+        sw, sh = sl.size
+        sc = min(W / sw, H / sh)
+        tx, ty = (W - sw * sc) / 2, (H - sh * sc) / 2
+        groups.append(f'<clipPath id="c{si}"><rect width="{sw}" height="{sh}"/></clipPath>'
+                      f'<g class="slide s{si}" data-slide="{sl.name}" '
+                      f'transform="translate({tx:.1f} {ty:.1f}) scale({sc:.4f})">'
+                      f'<g clip-path="url(#c{si})">{_slide_body(sl, sl.name, anim)}</g></g>')
+    css.append("@media (prefers-reduced-motion: reduce){.o{animation:none}.s0 .o{opacity:1}}")
+    title = board.get("title", "")
+    t = f"<title>{title}</title>" if title else ""
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
+            f'width="100%">{t}<style>{"".join(css)}</style>'
+            f'<rect width="100%" height="100%" fill="{paper}"/>{"".join(groups)}</svg>')
+
+
+def still_svg(sl: Slide) -> str:
+    """One slide's finished scene, no animation."""
+    W, H = sl.size
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" '
+            f'height="{H}"><clipPath id="c"><rect width="{W}" height="{H}"/></clipPath>'
+            f'<rect width="100%" height="100%" fill="{to_hex(sl.paper)}"/>'
+            f'<g clip-path="url(#c)">{_slide_body(sl, sl.name)}</g></svg>')

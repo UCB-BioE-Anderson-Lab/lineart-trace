@@ -12,7 +12,7 @@ from .raster import rasterize
 from .trace import trace_image
 
 
-SUBCOMMANDS = ("grid", "pieces", "name", "edges", "fit")
+SUBCOMMANDS = ("grid", "pieces", "name", "edges", "fit", "atlas", "animate")
 
 
 def build_parser():

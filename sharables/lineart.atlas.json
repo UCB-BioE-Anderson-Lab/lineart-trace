@@ -1,0 +1,42 @@
+{
+  "schema": "clotho.sharable/1",
+  "id": "lineart.atlas",
+  "type": "function",
+  "name": "Cut an atlas sheet into its cells",
+  "description": "find the L shaped crop marks on a sheet of separately drawn pieces (cell 00 the finished scene, every later cell one object), pair them into cells, number the cells in reading order and write each as a PNG with the marks blanked to paper",
+  "phrases": [
+    "cut this atlas sheet into its cells",
+    "split the image model's sheet by its crop marks",
+    "how many cells does this sheet have",
+    "pull the scene and the objects out of this sheet"
+  ],
+  "tags": [
+    "atlas",
+    "crop marks",
+    "cells",
+    "animation",
+    "comic"
+  ],
+  "noun": "atlas",
+  "verb": "cut",
+  "entry": "lineart-trace",
+  "requires": [
+    {
+      "path": "lineart_trace/atlas.py",
+      "note": "find_marks, find_cells, cut, paper_of"
+    }
+  ],
+  "returns": "cell-00.png, cell-01.png, ... in the folder at -o, and on stdout one line per cell: its box on the sheet and its size; with --view, the cells drawn over the sheet under a grid",
+  "examples": [
+    {
+      "input": [
+        "atlas",
+        "tests/fixtures/atlas-demo.png",
+        "-o",
+        "/tmp/lineart-atlas"
+      ],
+      "output": "atlas atlas-demo.png: 4 cells -> /tmp/lineart-atlas\n  00 38,38,442,302 (404x264)\n  01 478,38,882,302 (404x264)\n  02 38,338,442,602 (404x264)\n  03 478,338,882,602 (404x264)"
+    }
+  ],
+  "notes": "A sheet whose marks pair into no rectangle is refused (exit 1) with the count of each corner kind found, never cut by guess. Image models draw marks unevenly, so a sheet can cut into fewer cells than it has (one of seven real sheets did): count the cells against the sheet, and where they differ read the boxes off the grid and give them to the storyboard as 'cells'."
+}

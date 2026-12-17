@@ -1,0 +1,55 @@
+{
+  "schema": "clotho.sharable/1",
+  "id": "lineart.animate",
+  "type": "function",
+  "name": "Build a staged comic from atlas sheets",
+  "description": "for each slide of a storyboard, cut its atlas sheet, place every object in the finished scene by matching, read which object is in front of which from the scene, trace each object in colour with a paper backing, check the assembly against the scene, and write one looping animated SVG in which each slide's objects appear in order on one clock, the scene holds, then clears",
+  "phrases": [
+    "animate these comic slides from their atlas sheets",
+    "make the eight slide build for the homepage",
+    "build the scene object by object and hold it",
+    "make objects appear one after another then clear"
+  ],
+  "tags": [
+    "animation",
+    "staged build",
+    "comic",
+    "atlas",
+    "timing",
+    "svg"
+  ],
+  "noun": "storyboard",
+  "verb": "animate",
+  "entry": "lineart-trace",
+  "requires": [
+    {
+      "path": "lineart_trace/animate.py",
+      "note": "the storyboard format, build_slide, to_svg, still_svg"
+    },
+    {
+      "path": "lineart_trace/compose.py",
+      "note": "register, depth_order, silhouette, check, trace_object"
+    },
+    {
+      "path": "lineart_trace/timeline.py",
+      "note": "the tempo words high, medium, low and the timeline"
+    },
+    {
+      "path": "lineart_trace/atlas.py",
+      "note": "cutting each sheet"
+    }
+  ],
+  "returns": "the animated SVG at -o (each object a group with data-part=\"<slide>.<object>\"), with --stills each slide's finished scene as SVG and with --checks each scene beside its placed objects as PNG; on stdout the cycle length and, per slide, when it is built and cleared, how well the objects reproduce the scene, the weakest trace, the depth order and each placement's scale and match score",
+  "examples": [
+    {
+      "input": [
+        "animate",
+        "tests/fixtures/atlas-demo.storyboard.json",
+        "-o",
+        "/tmp/lineart-comic.svg"
+      ],
+      "output": "animate 1 slides, cycle 6.93 s (high 250, medium 750, low 5000 ms) -> /tmp/lineart-comic.svg\n  yard: 3 objects, built at 1.43 s, clears by 6.93 s; scene coverage 1, spill 0.014, unaccounted 0; weakest trace crate 0.993\n    back to front: crate, ball, flag\n    placed: ball 0.91 (0.84), crate 0.90 (0.87), flag 0.90 (0.97)"
+    }
+  ],
+  "notes": "Timings are high (250 ms, the gap between objects while a scene builds), medium (750 ms, before an object the eye should go to, usually the last), low (5000 ms, the hold on a built scene), or milliseconds; a storyboard may redefine the three words. Placement and depth are measured and reported, then checked by eye on the check pictures: a wrong one is corrected in the storyboard with box, place, from_scene, front, back, clip or backing (see lineart_trace/animate.py and the stage-a-comic skill). Under prefers-reduced-motion nothing moves and the first slide shows finished."
+}

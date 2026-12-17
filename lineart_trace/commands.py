@@ -7,10 +7,12 @@
     lineart-trace name   PIECES --template
     lineart-trace edges  IMAGE -o EDGES.json [--view VIEW.png] [--min-len FRAC] [--max N]
     lineart-trace fit    IMAGE READING -o FITTED.json [--view VIEW.png] [--max-move PX]
+    lineart-trace atlas  SHEET -o DIR [--view VIEW.png]
+    lineart-trace animate STORYBOARD -o COMIC.svg [--stills DIR] [--checks DIR]
 
 Each prints one report on stdout (what it wrote, and the numbers a reader
 needs next) and exits 1 with every problem listed on stderr when an input is
-wrong. See docs/spec.md sections 3.10 and 3.16, and the skills in
+wrong. See docs/spec.md sections 3.10, 3.12 and 3.16, and the skills in
 .claude/skills/ for the procedure a reader follows with them.
 """
 import argparse
@@ -301,8 +303,92 @@ def cmd_fit(argv):
     return 0
 
 
+def cmd_atlas(argv):
+    from . import atlas
+    p = argparse.ArgumentParser(prog="lineart-trace atlas",
+                                description="Cut an atlas sheet into its crop-marked cells.")
+    p.add_argument("sheet")
+    p.add_argument("-o", "--out", required=True, help="folder for the cells, cell-00.png first")
+    p.add_argument("--view", help="also draw the cells found over the sheet, as this PNG")
+    a = p.parse_args(argv)
+    img = _img(a.sheet)[:, :, :3]
+    try:
+        cells = atlas.find_cells(img)
+    except ValueError as e:
+        return _fail(f"{e}\n  read the cell boxes off the grid (lineart-trace grid) and give "
+                     f"them to the storyboard as 'cells'")
+    os.makedirs(a.out, exist_ok=True)
+    for c, pic in zip(cells, atlas.cut(img, cells)):
+        cv2.imwrite(os.path.join(a.out, f"cell-{c.n:02d}.png"), pic)
+    print(f"atlas {os.path.basename(a.sheet)}: {len(cells)} cells -> {a.out}")
+    for c in cells:
+        print(f"  {c.n:02d} {','.join(str(v) for v in c.box)} ({c.size[0]}x{c.size[1]})")
+    if a.view:
+        pic, v = grid.grid_view(img, None)
+        for c in cells:
+            x0, y0 = v.to_canvas(c.x0, c.y0)
+            x1, y1 = v.to_canvas(c.x1, c.y1)
+            cv2.rectangle(pic, (int(x0), int(y0)), (int(x1), int(y1)), (0, 0, 220), 2)
+            cv2.putText(pic, f"{c.n:02d}", (int(x0) + 4, int(y0) + 18), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55, (0, 0, 220), 2)
+        _write_png(a.view, pic)
+        print(f"view -> {a.view}")
+    return 0
+
+
+def cmd_animate(argv):
+    import numpy as np
+    from . import animate, timeline
+    p = argparse.ArgumentParser(prog="lineart-trace animate",
+                                description="Build a staged comic from atlas sheets and a "
+                                            "storyboard, as one looping animated SVG.")
+    p.add_argument("storyboard")
+    p.add_argument("-o", "--out", required=True, help="the animated SVG to write")
+    p.add_argument("--stills", help="folder for each slide's finished scene, as SVG")
+    p.add_argument("--checks", help="folder for each slide's check picture: the scene beside "
+                                    "the placed objects, as PNG")
+    a = p.parse_args(argv)
+    board = animate.load_board(a.storyboard)
+    try:
+        tl = timeline.build(board)
+        slides = animate.build(board)
+    except (ValueError, KeyError) as e:
+        return _fail(str(e))
+    with open(a.out, "w") as f:
+        f.write(animate.to_svg(board, slides))
+    print(f"animate {len(slides)} slides, cycle {tl['cycle'] / 1000:g} s "
+          f"(high {tl['tempo']['high']}, medium {tl['tempo']['medium']}, "
+          f"low {tl['tempo']['low']} ms) -> {a.out}")
+    for sl, ts in zip(slides, tl["slides"]):
+        c = sl.check
+        worst = min(sl.trace_scores, key=lambda t: t["coverage"])
+        print(f"  {sl.name}: {len(sl.objects)} objects, built at {ts['built'] / 1000:g} s, "
+              f"clears by {ts['end'] / 1000:g} s; scene coverage {c['coverage']:g}, "
+              f"spill {c['spill']:g}, unaccounted {c['unaccounted']:g}; "
+              f"weakest trace {worst['name']} {worst['coverage']:g}")
+        print("    back to front: " + ", ".join(sl.objects[i].name for i in sl.order))
+        print("    placed: " + ", ".join(
+            f"{o.name} {o.scale:.2f}" + ("" if o.score != o.score else f" ({o.score:.2f})")
+            for o in sl.objects))
+    if a.stills:
+        os.makedirs(a.stills, exist_ok=True)
+        for sl in slides:
+            with open(os.path.join(a.stills, f"{sl.name}.svg"), "w") as f:
+                f.write(animate.still_svg(sl))
+        print(f"stills -> {a.stills}")
+    if a.checks:
+        os.makedirs(a.checks, exist_ok=True)
+        for sl in slides:
+            scene = sl.scene
+            gap = np.full((scene.shape[0], 8, 3), 90, np.uint8)
+            _write_png(os.path.join(a.checks, f"{sl.name}.png"),
+                       np.hstack([scene, gap, sl.check["painted"]]))
+        print(f"checks -> {a.checks}")
+    return 0
+
+
 COMMANDS = {"grid": cmd_grid, "pieces": cmd_pieces, "name": cmd_name,
-            "edges": cmd_edges, "fit": cmd_fit}
+            "edges": cmd_edges, "fit": cmd_fit, "atlas": cmd_atlas, "animate": cmd_animate}
 
 
 def run(name, argv):

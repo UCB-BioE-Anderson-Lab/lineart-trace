@@ -1,0 +1,28 @@
+{
+ "schema": "lineart.storyboard/1",
+ "title": "atlas demo",
+ "frame": [
+  480,
+  300
+ ],
+ "slides": [
+  {
+   "name": "yard",
+   "sheet": "atlas-demo.png",
+   "expect": 4,
+   "objects": [
+    {
+     "name": "ball"
+    },
+    {
+     "name": "crate"
+    },
+    {
+     "name": "flag",
+     "after": "medium"
+    }
+   ],
+   "hold": "low"
+  }
+ ]
+}

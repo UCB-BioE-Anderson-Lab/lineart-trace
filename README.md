@@ -54,6 +54,23 @@ The procedures, and what goes wrong, are two skills:
 trace by hash, so re-tracing says plainly that the naming must be redone, and
 every named SVG reports how many pixels it differs from the trace it came from.
 
+## Staged comics from atlas sheets
+
+Ask an image model for a slide as an *atlas sheet* (crop-marked cells, cell
+00 the finished scene, each later cell one object) and the toolkit makes the
+animation: it cuts the sheet, places each object in the scene, reads which
+object is in front from the scene, traces every object, and writes one
+looping SVG in which objects appear in order, the scene holds, then clears
+(spec §3.12.1). Timings are words: `high` (250 ms between objects),
+`medium` (750 ms, before the object the eye should go to), `low` (5 s hold),
+or milliseconds.
+
+    lineart-trace atlas   SHEET.png -o cells/ --view cells.png
+    lineart-trace animate storyboard.json -o comic.svg --checks checks/ --stills stills/
+
+The procedure, and how to correct a measurement by eye, is the
+[stage-a-comic](.claude/skills/stage-a-comic/SKILL.md) skill.
+
 ## What works today: tracing
 
 Ask ChatGPT — or any image generator — for line art and you get back a *photo*

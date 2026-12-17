@@ -277,6 +277,60 @@ drawing of objects rather than as one colour after another.
 **Done when** a lecture build and a looping explainer are both first-class,
 and any frame of either can be exported as a static figure.
 
+#### 3.12.1 Staged comics from an atlas
+
+A staged comic is a run of slides, each a scene whose objects appear one
+after another, hold once the scene is built, then clear for the next. The
+pictures come from an image model as *atlas sheets*: one sheet per slide, a
+grid of cells framed by L shaped crop marks, cell 00 the finished scene and
+each later cell one object, drawn roughly where it sits, in the order the
+objects appear.
+
+- **Cutting.** The marks are found by measurement and paired into cells,
+  numbered in reading order. A sheet whose marks pair into nothing is refused.
+  Image models draw marks unevenly, so the storyboard says how many cells a
+  sheet has (`expect`); a sheet cut into another number fails, and its cell
+  boxes are then read by eye off the grid (§3.16) and given as `cells`.
+- **Placing.** Each object is matched against the scene for position and
+  scale; the sheet's common mapping, taken from the objects that matched
+  surely, places the sparse ones. Arrival order is not depth: which object is
+  in front is read from the scene, pair by pair. Every object gets an opaque
+  backing in the paper colour, its outline filled, so what is behind it does
+  not show through; an outline the cell cut through is closed along the cut.
+- **Measured, then checked by eye.** Placements, depth and the assembly's
+  agreement with the scene (coverage, spill, ink no object accounts for) are
+  reported, and each slide's check picture shows the scene beside the placed
+  objects. A wrong measurement is corrected in the storyboard, never by
+  editing output: `box` (the object's box in the scene, read off the grid),
+  `place`, `from_scene` (the object taken from the scene itself, where the
+  sheet drew its parts in another arrangement), `front`/`back`, `clip`,
+  `backing: false` (open line work drawn over something).
+- **Tracing.** Each object is traced in colour from its cell, enlarged three
+  times first, with short dead ends kept and lighting left unflattened: at
+  atlas scale the tracer's defaults turn hair to blobs, cut the tail off a p,
+  and hollow a solid shape. Each trace is scored against its object's ink as
+  an SVG viewer paints it.
+- **Timing.** Times are words or milliseconds. *high* (250 ms) is the gap
+  between objects while a scene builds and the default; *medium* (750 ms) is
+  a longer gap before an object the eye should go to, typically the last, the
+  anomaly that pulls the eye; *low* (5000 ms) is the hold on a built scene
+  and the default hold. A storyboard may redefine the three words. Objects
+  fade in over 180 ms and a slide fades out over 500 ms, all on one clock, and
+  the cycle repeats.
+- **Output.** One SVG: every object a group named `<slide>.<object>`, CSS
+  keyframes on one cycle, each slide clipped to its scene; under
+  `prefers-reduced-motion` nothing moves and the first slide shows finished.
+  Each slide's finished scene is also a still.
+
+*Enforced by* tests/test_animation.py (a drawn fixture sheet whose positions
+are known: cells, placement within 4 px and 0.02 of scale, depth measured
+against arrival, the assembly against the scene, a solid shape tracing solid,
+a cut outline closing, the tempo words and the timeline, the SVG's names and
+clock). *Breaks:* each seen red under a deliberate break (depth reversed,
+high set to 300, flattening on, edge closing off, registration off),
+2026-12-16. *Not enforced:* that a real atlas assembles without corrections;
+on the seven sheets of the C6 homepage comic, 12 of 49 objects needed one.
+
 ### 3.13 Output
 SVG: full document, or bare fragment for embedding, with control over
 background, precision, and id namespacing to avoid collisions when inlined.
@@ -410,7 +464,8 @@ hand. Everything after that is reach.
 The package began as phase 0: a high-quality tracer with round-trip
 measurement, a labelled corpus, and a style-free SVG emitter. Since then the
 grid view, numbered candidates (pieces and edges), naming, readings, their
-fit and the second look of §3.10 and §3.16 have been built; the scene model
+fit and the second look of §3.10 and §3.16 have been built, and the staged
+comic of §3.12.1 (atlas sheets to one animated SVG); the scene model
 of phase 1 has not. It survives as
 §3.10 (ingest) and §3.14 (verification), and its measurement discipline —
 every claim backed by a number, every rejected approach recorded — is the
