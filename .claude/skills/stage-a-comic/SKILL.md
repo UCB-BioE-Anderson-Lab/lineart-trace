@@ -96,6 +96,12 @@ marks. Ask for clean flat line art, not shading: it traces cleanly.
    correction is refused once the trace it was written against changes;
    export again and rewrite it.
 
+   When an object must look right up close, not only right from a distance
+   (a character the slide is about), trace its cell with the `trace-by-agent`
+   skill instead: it returns that object's SVG with each part a proper path.
+   Its cell is `cells/cell-NN.png` from step 1. The animator cannot yet take
+   that SVG in place of its own trace; until it can, use it for stills.
+
 7. **Watch it play.** Open the SVG in a browser and let it run through one
    whole cycle. Seeking paused CSS animations in a browser can leave ghosts of
    an earlier slide on screen; judge by playing, not by seeking.

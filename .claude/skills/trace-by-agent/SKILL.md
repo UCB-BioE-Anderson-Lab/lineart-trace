@@ -1,0 +1,229 @@
+---
+name: trace-by-agent
+description: Trace a drawn figure (line art with flat colour) into clean, structured SVG by deciding its structure yourself and letting the toolkit fit the geometry. Use when an automatic trace is not good enough and the result must look like the drawing up close, with every element a proper path: lines as strokes, filled marks as shapes, colour areas sharing their borders.
+---
+
+# Trace a figure by agent
+
+The toolkit fits geometry; you decide structure. You cannot draw a path that
+lands on the ink to a tenth of a pixel, and the toolkit cannot tell an eyebrow
+from a line or know that an eye sits inside a face. So the toolkit finds every
+line in the drawing and optimises it against the ink's edges; you look at the
+drawing and say what each thing *is*, and then you review every element until
+each one is right.
+
+This skill takes one picture of one figure and returns its SVG. Getting the
+picture is not its job: a storyboard or atlas sheet is cut into cells by the
+`stage-a-comic` skill, which hands each object's cell here when the object
+must be traced well.
+
+Experimental: the tool is `experiments/agentic-trace/agentic.py` and the
+findings behind it are in `docs/agentic-tracing-findings.md`. Run it with the
+lineart-trace environment's python, from `experiments/agentic-trace/`.
+
+## Think of the drawing as nested dolls
+
+Draw from the outside in. The scene holds the figure; the figure's dark
+silhouette holds the areas its lines divide it into (coat panels, shirt,
+skin, hair highlights); an area holds the shapes and lines inside it (the
+face's skin holds eyes, brows, nose, mouth); a shape can hold more. Every
+element is one of three kinds:
+
+- **line**: a stroke of even weight, drawn as a centre path with a width
+  (the edges of a coat, a sleeve fold, a jaw).
+- **shape**: a filled mark that is not a line, even if it looks thin: an
+  eyebrow that tapers, an eye with its pupil, lashes, a nostril.
+- **area**: a region of colour bounded by lines (a coat panel, the shirt,
+  the skin). Areas are cut from the figure by its lines, so neighbours share
+  their borders exactly.
+
+Solid ink that is neither (a mass of hair) is the dark silhouette showing
+through; it needs nothing of its own.
+
+## The procedure
+
+1. **Trace the figure alone, from its own picture.** If the figure comes from
+   a storyboard or atlas sheet, use its own cell, never a composite scene
+   where other objects overlap it. Cut sheets with
+   `bin/lineart-trace atlas SHEET -o CELLS`.
+
+2. **Prepare.**
+
+       python agentic.py prepare IMAGE WORK
+
+   This finds every line, joins lines that run on through a junction,
+   rebuilds corners, optimises each line's anchors, handles and width against
+   the ink's edges, and makes each junction one shared point. It takes about a
+   minute. Lines that only follow the soft edge of a solid mass (the blur
+   round the hair or a filled shirt) are set aside, and it says how many. It
+   writes `WORK/labels.png` (every line `L#`, area `Ax_y` and leftover ink
+   shape `Xx_y`, numbered over the faded drawing, at 3 times the source's size, with
+   a ruler in source pixels along the top and left), `WORK/decisions.json`
+   (empty), a first `WORK/out.svg`, and `WORK/elements.json` (every element
+   with its kind, parent and box). Line ids are fixed once `prepare` has run.
+   Area, shape and leftover ids are named by a point inside them
+   (`A166_130`, `S182_105`), so they stay the same from build to build
+   unless the element itself changes; `solo` lists the current ids if you
+   give it one that is gone. Each line's fitted width (`w`) and colour are in
+   `elements.json`.
+
+3. **Look before deciding.** Open `labels.png`. Then look at every part with
+   detail in it, enlarged, beside the current trace:
+
+       python agentic.py look WORK X0,Y0,X1,Y1
+
+   `look-X0_Y0_X1_Y1.png` shows the source and the trace side by side on the same grid.
+   Read coordinates off the grid's numbers, never by guessing from the whole
+   picture. Faces, hands and anything small need this; do not decide them
+   from `labels.png`.
+
+4. **Write the structure in `WORK/decisions.json`.**
+
+       {
+         "outline": "auto",
+         "areas":  {"skin": [x, y]},
+         "shapes": [{"name": "eyes and brows", "parent": "skin",
+                     "boxes": [[x0, y0, x1, y1], [x0, y0, x1, y1]]}],
+         "cut":    [[x0, y0, x1, y1]],
+         "drop":   ["L12", "X3"],
+         "walls":  [[[x, y], [x, y]]],
+         "line_parent": {"L7": "skin"},
+         "line_style": {"L32": {"width": 1.8, "colour": "#1d2022"}},
+         "keep_areas": [[x, y]],
+         "keep_lines": ["L12"]
+       }
+
+   - `areas`: name the areas that hold other elements, by a point well inside
+     each (on the skin, not on a line). Unnamed areas are still drawn. When a
+     line divides what is really one area (the nose line cuts the far cheek
+     off the face), give several points: `"skin": [[x, y], [x, y]]` makes the
+     areas under them one.
+   - `shapes`: every filled mark that is not a line, with a box round each
+     part of it (one box per eye with its brow is usual) and the area it
+     sits in (`"parent": null` hangs it from the figure itself). A shape
+     keeps its own outline even where it reaches past its parent (an eye on
+     the edge of the hair is still the face's). The ink
+     inside the boxes, faint grey ink too, becomes the shape; lines mostly
+     inside a box are removed, so do not let a box swallow a line that is a
+     line (keep the nose out of an eye's box). "Mostly inside" means 60% of
+     its length, so moving a box edge by 1 px can let a line back out (a lid
+     drawn as a grey line over the eye): after changing a box, check the tree.
+     A shape takes the colour of its darkest ink; give `"colour": "#7c7876"`
+     to set it (a grey lip). A mark of even weight, even a short one, is a
+     line: leave it as a line. If a shape comes out empty,
+     `build` warns and keeps its lines.
+   - `cut`: boxes where a shape touches a solid mass and must be freed from
+     it (an eye that touches the hair). Everything in a cut box stops being
+     part of the mass, so a cut box that reaches into the hair hands that hair
+     to the shape: keep it tight round the shape. The shape still takes its
+     ink from its own boxes; the cut only decides which ink is not hair.
+   - `drop`: any element that is not real: a line on a soft edge that
+     `prepare` did not set aside, a spur, a fragment, a leftover shape that
+     duplicates an area.
+   - `walls`: lines of your own, in source pixels, that split an area the
+     drawing's lines leave merged. Areas are divided by the lines' centre
+     paths, not by their ink, so two areas leak into each other wherever two
+     line ends stop short of meeting, even when the ink looks closed (the end
+     of the mouth line and the hair, with the hand under the chin beyond).
+     Walls are not drawn; they only divide. `build` warns about every area
+     that looks like several regions joined through narrow necks, gives each
+     neck's place, and writes `merged-ID.png`: the area's parts in colour and
+     the paths that join them in red, with a ruler. The red path is the leak;
+     it often runs along a line rather than across a gap, so the given place
+     is only one point on it. If the regions are separate things in the
+     drawing, put a wall along or across the red path, from the ink of one
+     line to the ink of the other, so that it cuts the whole path. When the
+     red path runs the length of a line, put a straight wall along that
+     line's centre. A wall may be a polyline, but a straight one is usually
+     better. The leak is where the red path is narrowest between two parts;
+     where it only follows the edge of one part, it is not the leak. If a
+     named area's points do not cover all its parts, it still warns. If they are one thing, give the area a
+     name with a point in each part and the warning stops. `build` also warns
+     when a wall splits nothing (it did not reach from line to line) and when
+     it cuts a small piece off one side (it cut the tip off an area: move it).
+   - `line_parent`: a line that borders two named areas goes to one of them;
+     move it if the tool chose wrong (the jaw belongs to the skin, not the
+     neck).
+   - `line_style`: a line whose fitted width or colour is wrong (a black
+     finger line fitted thin and grey). Measure the width in `look`.
+   - `keep_areas`: points in a small region that must stay paper, where the
+     tool has drawn it as ink (a thin gap between fingers). Regions smaller
+     than about 1.5 square source pixels cannot be kept, and `build` says
+     when a point keeps nothing; note those in the review.
+
+   Two names whose points fall in one area get a warning: that area is
+   merged, so wall it before naming its parts. A shape far from its parent
+   gets a warning; one that only reaches past its parent's edge does not.
+   Lines that run on top of each other get a warning too: drop the fragment,
+   unless it carries the other line into a junction. When you have checked a
+   flagged line and it is real, list it in `keep_lines` and its warning
+   stops.
+
+   Leftover shapes (`X`) are ink no line or shape covers, usually where three
+   or more lines meet. Keep them when they are real ink; drop one that
+   duplicates an area or a shape.
+
+   Then build:
+
+       python agentic.py build WORK
+
+   It prints the tree: what is in the scene, in the figure, and in each named
+   area, then any WARNING. Read every warning and act on it; check that each
+   thing is where you meant.
+
+5. **Review every element.** This is the main part of the work, not a final
+   check. A trace that scores well can still be wrong in what its paths *are*:
+   an eyelid glued onto the nose line, a pupil counted as part of the hair, a
+   brow that is really the edge of a hole. No score sees those; only looking
+   does. Start from the elements with the most errors:
+
+       python agentic.py score WORK
+
+   `score.json` lists, for each element, the pixel errors inside its box,
+   worst first for its size (a big area or a long outer line collects the
+   fringe along all its edges, so its raw count says little); `errors.png`
+   (3 times size, like `labels.png`) marks missing ink red, added ink magenta and wrong
+   colour orange. Then look at each element alone:
+
+       python agentic.py solo WORK L7 S0 A3
+
+   `solo-ID.png` shows the source, the element over the source, and the
+   element alone on grey, with a ruler in source pixels. Solo **every area**:
+   an area that holds two things of the drawing (the face and the hand under
+   the chin) is the most common fault, and it is only plain in the solo
+   view. `look` writes `look-X0_Y0_X1_Y1.png`, so earlier views are kept. For each element, answer four questions:
+
+   - **Is it one thing?** Not merged with a neighbour, not split in two.
+   - **Is it the right kind?** Line, shape or area, as the drawing draws it.
+   - **Is it in the right parent?** Inside the area it belongs to.
+   - **Do its edges match?** In the solo view and in `errors.png`.
+
+   Write one line per element in `WORK/review.md`: its id, its name or what
+   it is, `pass` or what is wrong, and the change you made. Fix by changing
+   `decisions.json` (a shape box, a cut, a dropped line, a named area) and
+   rebuilding, then look at that element again.
+
+   Review every named element and every element in the top of the score list,
+   and look over every part of the figure with `look`. Each region with detail
+   (face, hands) gets its own close look.
+
+6. **Done** when every element you reviewed passes or has a written reason
+   why it cannot (say what tool is missing), and a final `score` shows no
+   region with a mass of red or magenta. Report: `WORK/out.svg`,
+   `WORK/review.md`, the final score, and what you could not fix.
+
+## Notes
+
+- The score's renderer is simple (no antialiasing), so wrong colour counts a
+  thin fringe along most lines. Judge it by where it is, not by its total.
+- Coordinates everywhere are source pixels.
+- Lines are found and fitted for you; you never type a path. If a line is
+  wrong, it is usually wrong in structure (merged, spur, really a shape):
+  fix that. Only its width and colour can be set by hand (`line_style`).
+- A short grey line inside a face (a far lid, a lower lip) is often really a
+  shape: solo it, and if its weight changes along it, make it one.
+- A mark is a line when most of its length is one weight, even if its ends
+  taper (a fold in the coat). It is a shape when its weight changes along
+  it (a brow thick at one end), or it is a filled form (a pupil, a lip).
+- `outline: auto` takes the figure's outer edge from the drawing; paper
+  outside the figure is not traced.

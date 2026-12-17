@@ -1,0 +1,862 @@
+"""agentic.py: the tool the trace-by-agent skill drives.
+
+The toolkit fits geometry; the agent decides structure, in decisions.json.
+
+    python agentic.py prepare IMAGE WORK     lines found, joined, optimised; labels.png; decisions.json template
+    python agentic.py build WORK             the nested drawing from decisions.json -> WORK/out.svg, elements.json
+    python agentic.py solo WORK ID [ID ...]  one element (or several) alone over the source -> WORK/solo-ID.png
+    python agentic.py score WORK             pixel score, whole and per element -> WORK/score.json, WORK/errors.png
+    python agentic.py look WORK X0,Y0,X1,Y1  a gridded close-up of the source and of out.svg -> WORK/look-X0_Y0_X1_Y1.png
+
+Element ids: L# lines, A# areas, S# shapes, X# leftover ink shapes. Coordinates are
+source pixels. decisions.json:
+
+    {
+      "outline": "auto",                  or [[x, y], ...] round the figure
+      "areas": {"skin": [x, y]},          name an area by a point inside it, or by several
+                                          points ([[x, y], [x, y]]): the areas under them become one
+      "shapes": [{"name": "eyes", "parent": "skin",
+                  "boxes": [[x0, y0, x1, y1]]}],   ink in the boxes becomes one filled
+                                          shape; lines mostly inside a box are removed
+      "cut": [[x0, y0, x1, y1]],          solid ink in these boxes is not part of any
+                                          solid mass (frees an eye that touches the hair)
+      "drop": ["L12", "X0"],              elements that are not real: any id (L, A, S, X)
+      "walls": [[[x, y], [x, y]]],        dividing lines of your own, which split an area
+                                          that the drawing's lines leave merged
+      "line_parent": {"L7": "skin"},      put a line in a named area the tool did not choose
+      "line_style": {"L32": {"width": 1.8, "colour": "#1d2022"}},   a line's fitted width or colour is wrong
+      "keep_areas": [[x, y]]              points where a small region must stay an area
+      "keep_lines": ["L12"]               lines a warning flags that you checked and keep
+                                          (a thin paper gap that would be drawn as ink)
+    }
+A shape whose parent is null hangs from the figure itself.
+"""
+import json
+import os
+import pickle
+import sys
+
+import cv2
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", ".."))
+from agent import S, Drawing, d_loops, d_of, svg_of, inside  # noqa: E402
+from join import join_chains, fit_cornered, profile  # noqa: E402
+from optim import Judge, optimise, to_vec, to_curves, kink  # noqa: E402
+from lineart_trace.raster import flatten_path  # noqa: E402
+from lineart_trace.color import separate_colors  # noqa: E402
+
+INK = "#1d2022"
+
+
+# ------------------------------------------------------------------ helpers
+def hexof(bgr):
+    return "#%02x%02x%02x" % tuple(int(v) for v in bgr[::-1])
+
+
+def bgr_of(hexc):
+    return np.array([int(hexc[k:k + 2], 16) for k in (5, 3, 1)], np.float32)
+
+
+def auto_outline(img):
+    pap = np.median(img.reshape(-1, 3), axis=0)
+    ink = (np.abs(img.astype(int) - pap).max(axis=2) > 60).astype(np.uint8)
+    ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(ink)
+    big = (lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))).astype(np.uint8)
+    big = cv2.dilate(big, np.ones((7, 7), np.uint8))
+    cs, _ = cv2.findContours(big, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    c = cv2.approxPolyDP(max(cs, key=cv2.contourArea), 1.0, True)
+    return [(float(x), float(y)) for [[x, y]] in c]
+
+
+def stroke_mask(shape, curves, w, thick=None):
+    m = np.zeros(shape, np.uint8)
+    q = np.round(flatten_path(curves, 0.1) * S).astype(np.int32)
+    cv2.polylines(m, [q], False, 1, max(1, int(round((w if thick is None else thick) * S))))
+    return m
+
+
+def poly_mask(shape, poly):
+    m = np.zeros(shape, np.uint8)
+    cv2.fillPoly(m, [(np.asarray(poly) * S).astype(np.int32)], 1)
+    return m
+
+
+def box_mask(shape, boxes):
+    m = np.zeros(shape, np.uint8)
+    for b in boxes:
+        cv2.rectangle(m, (int(b[0] * S), int(b[1] * S)), (int(b[2] * S), int(b[3] * S)), 1, -1)
+    return m
+
+
+def outline_of(m):
+    out = np.zeros_like(m)
+    cs, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    cv2.drawContours(out, cs, -1, 1, -1)
+    return out
+
+
+def bbox(m):
+    ys, xs = np.nonzero(m)
+    if len(xs) == 0:
+        return None
+    return [float(xs.min()) / S, float(ys.min()) / S, float(xs.max() + 1) / S, float(ys.max() + 1) / S]
+
+
+def length(curves):
+    p = flatten_path(curves, 0.2)
+    return float(np.hypot(*np.diff(p, axis=0).T).sum())
+
+
+# ------------------------------------------------------------------ prepare
+def _smooth_of(curves):
+    v = to_vec(curves)
+    return [k for k in range(1, len(curves)) if kink(v, [k]) < 0.05]
+
+
+def _colour(d, p):
+    return hexof(np.median(d.src[np.clip(p[:, 1].astype(int), 0, d.h - 1),
+                                 np.clip(p[:, 0].astype(int), 0, d.w - 1)], axis=0))
+
+
+def _split(c, t):
+    p0, p1, p2, p3 = (np.array(x) for x in c)
+    a, b, cc = p0 + t * (p1 - p0), p1 + t * (p2 - p1), p2 + t * (p3 - p2)
+    ab, bc = a + t * (b - a), b + t * (cc - b)
+    m = ab + t * (bc - ab)
+    return (tuple(p0), tuple(a), tuple(ab), tuple(m)), (tuple(m), tuple(bc), tuple(cc), tuple(p3))
+
+
+def _bez(c, t):
+    p0, p1, p2, p3 = (np.array(x) for x in c)
+    return (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3 * p3
+
+
+def _ends(L):
+    return [np.array(L["curves"][0][0]), np.array(L["curves"][-1][3])]
+
+
+class _GroupJudge:
+    def __init__(self, d, lines, members, pad=6):
+        pts = np.vstack([flatten_path(lines[i]["curves"], 0.3) for i in members])
+        lo = np.maximum(np.floor(pts.min(0) - pad).astype(int), 0)
+        hi = np.minimum(np.ceil(pts.max(0) + pad).astype(int), [d.w, d.h])
+        self.o = lo
+        self.shape = ((hi[1] - lo[1]) * S, (hi[0] - lo[0]) * S)
+        y0, x0 = lo[1] * S, lo[0] * S
+        half = d.half[y0:y0 + self.shape[0], x0:x0 + self.shape[1]]
+        edge = half - cv2.erode(half, np.ones((3, 3), np.uint8))
+        near = np.zeros_like(half)
+        for i in members:
+            q = ((flatten_path(lines[i]["curves"], 0.3) - lo) * S).astype(np.int32)
+            cv2.polylines(near, [q], False, 1, int((lines[i]["w"] + 4) * S))
+        self.dt_src = cv2.distanceTransform((~edge.astype(bool)).astype(np.uint8), cv2.DIST_L2, 5) / S
+        self.ys, self.xs = np.nonzero(edge & near)
+
+    def score(self, cw):
+        m = np.zeros(self.shape, np.uint8)
+        for curves, w in cw:
+            q = np.round((flatten_path(curves, 0.1) - self.o) * S).astype(np.int32)
+            cv2.polylines(m, [q], False, 1, max(1, int(round(w * S))))
+        e = (m - cv2.erode(m, np.ones((3, 3), np.uint8))).astype(bool)
+        if not e.any() or len(self.ys) == 0:
+            return 1e9
+        dr = cv2.distanceTransform((~e).astype(np.uint8), cv2.DIST_L2, 5) / S
+        return self.dt_src[e].mean() + dr[self.ys, self.xs].mean()
+
+
+def _junctions(d, lines, slack=1.0):
+    """Ends that meet become shared points; an end at the middle of a line splits it."""
+    changed = True
+    while changed:
+        changed = False
+        for A in lines:
+            for e in _ends(A):
+                for B in lines:
+                    if B is A:
+                        continue
+                    ts = [(k, t, _bez(c, t)) for k, c in enumerate(B["curves"]) for t in np.linspace(0, 1, 25)]
+                    k, t, P = min(ts, key=lambda r: np.hypot(*(r[2] - e)))
+                    if np.hypot(*(P - e)) > B["w"] / 2 + A["w"] / 2 + slack or \
+                            min(np.hypot(*(P - x)) for x in _ends(B)) < 2.5:
+                        continue
+                    c0, c1 = _split(B["curves"][k], float(t))
+                    B2 = dict(B)
+                    B2["curves"] = [c1] + B["curves"][k + 1:]
+                    B2["smooth"] = [s - k - 1 for s in B["smooth"] if s > k + 1]
+                    B["curves"] = B["curves"][:k] + [c0]
+                    B["smooth"] = [s for s in B["smooth"] if s <= k]
+                    lines.append(B2)
+                    changed = True
+                    break
+                if changed:
+                    break
+            if changed:
+                break
+    E = [(i, j, e) for i, L in enumerate(lines) for j, e in enumerate(_ends(L))]
+    parent = list(range(len(E)))
+
+    def root(a):
+        while parent[a] != a:
+            a = parent[a]
+        return a
+    for a in range(len(E)):
+        for b in range(a + 1, len(E)):
+            ia, _, ea = E[a]
+            ib, _, eb = E[b]
+            if ia != ib and np.hypot(*(ea - eb)) <= max(lines[ia]["w"], lines[ib]["w"]) / 2 + slack:
+                parent[root(a)] = root(b)
+    groups = {}
+    for a in range(len(E)):
+        groups.setdefault(root(a), []).append(E[a][:2])
+    nodes = [g for g in groups.values() if len({i for i, _ in g}) >= 2]
+    merged = []
+    for g in nodes:
+        mem = {i for i, _ in g}
+        for G in merged:
+            if G["mem"] & mem:
+                G["mem"] |= mem
+                G["nodes"].append(g)
+                break
+        else:
+            merged.append({"mem": set(mem), "nodes": [g]})
+    for G in merged:
+        members = sorted(G["mem"])
+        node_of = {(i, j): n for n, g in enumerate(G["nodes"]) for i, j in g}
+        _optimise_group(d, lines, members, node_of)
+        _prune(d, lines, members)
+    return [L for L in lines if not L.get("gone")]
+
+
+def _optimise_group(d, lines, members, node_of, steps=(0.5, 0.25, 0.12), lam=0.6, rounds=6):
+    J = _GroupJudge(d, lines, members)
+    nodes = {}
+    for (i, j), n in node_of.items():
+        nodes.setdefault(n, []).append(_ends(lines[i])[j])
+    N = {n: np.mean(v, axis=0) for n, v in nodes.items()}
+    vecs = {i: to_vec(lines[i]["curves"]) for i in members}
+    ws = {i: lines[i]["w"] for i in members}
+
+    def build(N, vecs, ws):
+        out = []
+        for i in members:
+            v = vecs[i].copy().reshape(-1, 2)
+            for j, idx, nb in ((0, 0, 1), (1, len(v) - 1, len(v) - 2)):
+                if (i, j) in node_of:
+                    delta = N[node_of[(i, j)]] - v[idx]
+                    v[idx] += delta
+                    v[nb] += delta
+            out.append((to_curves(v.ravel()), ws[i]))
+        return out
+
+    def f(N, vecs, ws):
+        cw = build(N, vecs, ws)
+        return J.score(cw) + lam * sum(kink(to_vec(c), lines[i]["smooth"]) for (c, _), i in zip(cw, members))
+    best = f(N, vecs, ws)
+    for st in steps:
+        for _ in range(rounds):
+            imp = False
+            for n in sorted(N):
+                for ax in (0, 1):
+                    for sg in (1, -1):
+                        T = dict(N)
+                        T[n] = N[n].copy()
+                        T[n][ax] += sg * st
+                        s = f(T, vecs, ws)
+                        if s < best - 1e-5:
+                            N, best, imp = T, s, True
+                            break
+            for i in members:
+                nv = len(vecs[i])
+                for k in range(nv):
+                    a = k // 2
+                    if (a == 0 and (i, 0) in node_of) or (a == nv // 2 - 1 and (i, 1) in node_of):
+                        continue
+                    for sg in (1, -1):
+                        v = vecs[i].copy()
+                        v[k] += sg * st
+                        T = dict(vecs)
+                        T[i] = v
+                        s = f(N, T, ws)
+                        if s < best - 1e-5:
+                            vecs, best, imp = T, s, True
+                            break
+                for sg in (1, -1):
+                    nw = ws[i] + sg * st * 0.5
+                    if nw > 0.6:
+                        T = dict(ws)
+                        T[i] = nw
+                        s = f(N, vecs, T)
+                        if s < best - 1e-5:
+                            ws, best, imp = T, s, True
+                            break
+            if not imp:
+                break
+    for (c, w), i in zip(build(N, vecs, ws), members):
+        lines[i]["curves"], lines[i]["w"] = c, w
+
+
+def _prune(d, lines, members):
+    """In a junction, a short line that its junction is no worse without is a spur."""
+    live = [i for i in members if not lines[i].get("gone")]
+    J = _GroupJudge(d, lines, live)
+    base = J.score([(lines[i]["curves"], lines[i]["w"]) for i in live])
+    for i in sorted(live, key=lambda i: length(lines[i]["curves"])):
+        if length(lines[i]["curves"]) > 4 * lines[i]["w"]:
+            continue
+        rest = [k for k in live if k != i]
+        if not rest:
+            break
+        s = J.score([(lines[k]["curves"], lines[k]["w"]) for k in rest])
+        if s <= base + 0.02:
+            lines[i]["gone"] = True
+            live, base = rest, s
+
+
+def prepare(image, work):
+    os.makedirs(work, exist_ok=True)
+    d = Drawing(image)
+    poly = auto_outline(d.src)
+    mine = [c for c in d.chains if inside(poly, c["pts"]).mean() >= 0.7]
+    paths, _ = join_chains(mine)
+    lines = []
+    for p in paths:
+        if len(p) < 4:
+            continue
+        curves, _ = fit_cornered(p)
+        if not curves:
+            continue
+        w = float(np.median(profile(d, p)))
+        sm = _smooth_of(curves)
+        J = Judge(d, p, w)
+        oc, ow, _, _ = optimise(J, curves, w, sm)
+        if J.score(oc, ow) > J.score(curves, w):
+            oc, ow = curves, w
+        lines.append(dict(curves=oc, w=ow, col=_colour(d, p), smooth=sm))
+    lines = _junctions(d, lines)
+    # a "line" lying along the soft edge of a solid mass (hair, a filled shirt) is
+    # the skeleton of that edge's antialiasing, not a line of the drawing
+    near_mass = cv2.distanceTransform((1 - d.blob).astype(np.uint8), cv2.DIST_L2, 5) / S
+    kept, edge = [], 0
+    for L in lines:
+        p = flatten_path(L["curves"], 0.3)
+        dist = near_mass[np.clip((p[:, 1] * S).astype(int), 0, d.ink.shape[0] - 1),
+                         np.clip((p[:, 0] * S).astype(int), 0, d.ink.shape[1] - 1)]
+        if (dist < L["w"] / 2 + 1.0).mean() > 0.7:
+            edge += 1
+            continue
+        kept.append(L)
+    lines = kept
+    for k, L in enumerate(lines):
+        L["id"] = f"L{k}"
+    pickle.dump({"image": os.path.abspath(image), "poly": poly, "lines": lines}, open(os.path.join(work, "state.pkl"), "wb"))
+    if not os.path.exists(os.path.join(work, "decisions.json")):
+        json.dump({"outline": "auto", "areas": {}, "shapes": [], "cut": [], "drop": []},
+                  open(os.path.join(work, "decisions.json"), "w"), indent=1)
+    build(work)
+    labels(work)
+    print(f"prepare: {len(lines)} lines ({edge} more set aside as the soft edges of solid masses); wrote labels.png, decisions.json, out.svg, elements.json")
+
+
+# ------------------------------------------------------------------ build
+def _load(work):
+    st = pickle.load(open(os.path.join(work, "state.pkl"), "rb"))
+    dec = json.load(open(os.path.join(work, "decisions.json")))
+    d = Drawing(st["image"])
+    if dec.get("outline", "auto") != "auto":
+        st["poly"] = [tuple(p) for p in dec["outline"]]
+    return d, st, dec
+
+
+def build(work):
+    d, st, dec = _load(work)
+    H, W = d.ink.shape
+    poly = st["poly"]
+    mask = poly_mask((H, W), poly)
+    if dec.get("cut"):
+        d.blob = (d.blob & (1 - box_mask((H, W), dec["cut"]))).astype(np.uint8)
+    drop = set(dec.get("drop", []))
+    warnings = []
+
+    def in_boxes(L, boxes):
+        p = flatten_path(L["curves"], 0.3)
+        return box_mask((H, W), boxes)[np.clip((p[:, 1] * S).astype(int), 0, H - 1),
+                                       np.clip((p[:, 0] * S).astype(int), 0, W - 1)].mean() >= 0.6
+    cand = [L for L in st["lines"] if L["id"] not in drop]
+    all_boxes = [b for s in dec.get("shapes", []) for b in s["boxes"]]
+    outside = [L for L in cand if not all_boxes or not in_boxes(L, all_boxes)]
+    linem0 = np.zeros((H, W), np.uint8)
+    for L in outside:
+        linem0 |= stroke_mask((H, W), L["curves"], L["w"])
+    shapes, removed = [], set()
+    for k, s in enumerate(dec.get("shapes", [])):
+        # a shape takes the ink in its boxes (faint grey ink too), less solid masses and lines kept
+        m = box_mask((H, W), s["boxes"]) & d.ink & (1 - d.blob) & (1 - cv2.dilate(linem0, np.ones((3, 3), np.uint8)))
+        m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        if m.sum() < 2 * S * S or not d._fit_region(m.astype(np.uint8), 0.35):
+            warnings.append(f"shape '{s['name']}' is empty or too small to draw as a shape: the lines in its "
+                            f"boxes are kept as lines")
+            continue
+        cy_, cx_ = [int(v) for v in np.argwhere(m).mean(axis=0) / S]
+        dark_px = d.up[(m > 0) & (d.inkd > 0.5)] if ((m > 0) & (d.inkd > 0.5)).any() else d.up[m > 0]
+        col = s.get("colour") or hexof(np.median(dark_px, axis=0))
+        shapes.append(dict(id=f"S{cx_}_{cy_}", name=s["name"], kind="shape", parent=s.get("parent"), mask=m,
+                           colour=col))
+        removed |= {L["id"] for L in cand if in_boxes(L, s["boxes"])}
+    lines = [L for L in cand if L["id"] not in removed]
+    # the silhouette: paper regions inside the outline, and its own ink
+    pap = (1 - d.ink).astype(np.uint8)
+    n, lab, stt, _ = cv2.connectedComponentsWithStats(pap, connectivity=4)
+    under = np.zeros((H, W), np.uint8)
+    for i in range(1, n):
+        a = stt[i, cv2.CC_STAT_AREA]
+        if a < 8 * S * S:
+            continue
+        reg = lab == i
+        if (reg & (mask > 0)).sum() >= 0.6 * a:
+            under[reg] = 1
+    under = cv2.dilate(under, np.ones((5, 5), np.uint8), iterations=2) & (under | d.ink) & mask
+    sil = cv2.morphologyEx((under | (d.ink & mask)).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    # solid dark masses
+    blob = (d.blob & mask).astype(np.uint8)
+    dark = np.zeros((H, W), np.uint8)
+    if blob.any():
+        for l in separate_colors(d.up, 0, mask=blob, merge=14, blend=8):
+            if max(l.color) > 70:
+                continue
+            reg = cv2.morphologyEx((l.mask & blob).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+            if reg.sum() >= 4 * S * S:
+                dark |= reg
+    linem = np.zeros((H, W), np.uint8)
+    for L in lines:
+        linem |= stroke_mask((H, W), L["curves"], L["w"])
+    shape_all = np.zeros((H, W), np.uint8)
+    for s in shapes:
+        shape_all |= s["mask"]
+    # divide the silhouette by the lines' centres (and solid masses, and shapes) into areas
+    cut = dark | shape_all
+    for L in lines:
+        cut |= stroke_mask((H, W), L["curves"], 0, thick=0.5)
+    for wall in dec.get("walls", []):                  # agent's own dividing lines
+        q = np.round(np.asarray(wall, float) * S).astype(np.int32)
+        cv2.polylines(cut, [q], False, 1, 2)
+    faces = (sil & (1 - cut)).astype(np.uint8)
+    n, lab, stt, _ = cv2.connectedComponentsWithStats(faces, connectivity=4)
+    for wall in dec.get("walls", []):
+        wm = np.zeros((H, W), np.uint8)
+        cv2.polylines(wm, [np.round(np.asarray(wall, float) * S).astype(np.int32)], False, 1, 2)
+        around = set(np.unique(lab[(cv2.dilate(wm, np.ones((5, 5), np.uint8)) > 0) & (faces > 0)])) - {0}
+        if len(around) <= 1:
+            warnings.append(f"wall {wall} splits nothing: it must run from line to line right across "
+                            f"the neck, with both ends inside the lines' ink")
+        for j in around:
+            if 10 * S * S <= stt[j, cv2.CC_STAT_AREA] < 40 * S * S:   # smaller is wall jitter inside ink
+                ys_, xs_ = np.nonzero(lab == j)
+                warnings.append(f"wall {wall} leaves a small piece ({stt[j, cv2.CC_STAT_AREA] / S / S:.0f} px) "
+                                f"near ({xs_.mean() / S:.0f}, {ys_.mean() / S:.0f}) on one side: has it cut the "
+                                f"tip off an area?")
+    for p_ in dec.get("keep_areas", []):
+        X, Y = int(p_[0] * S), int(p_[1] * S)
+        j = lab[Y, X] if 0 <= Y < H and 0 <= X < W else 0
+        if j == 0:
+            warnings.append(f"keep_areas {p_} is on a line's centre or outside the figure, so it keeps nothing; "
+                            f"move it into the paper")
+        elif stt[j, cv2.CC_STAT_AREA] < 1.5 * S * S:
+            warnings.append(f"keep_areas {p_}: that region is {stt[j, cv2.CC_STAT_AREA] / S / S:.1f} px, "
+                            f"below the 1.5 px the tool can keep")
+    reach = int(np.ceil((max([L["w"] for L in lines] + [2.0]) / 2 + 0.75) * S))
+    ink_bgr = bgr_of(INK)
+    up = d.up.astype(np.float32)
+    areas = []
+    for i in range(1, n):
+        if stt[i, cv2.CC_STAT_AREA] < 1.5 * S * S:
+            continue
+        f = (lab == i).astype(np.uint8)
+        core = cv2.erode(f, np.ones((3, 3), np.uint8), iterations=S)
+        c = np.median(d.up[(core if core.any() else f) > 0], axis=0)
+        inkfrac = float(d.half[f > 0].mean())
+        forced = any(f[int(p[1] * S), int(p[0] * S)] for p in dec.get("keep_areas", [])
+                     if 0 <= int(p[1] * S) < H and 0 <= int(p[0] * S) < W)
+        if forced:  # the agent says this is an area, so take its colour from its lightest pixels
+            light = d.up[(f > 0) & (d.inkd < 0.35)]
+            if len(light):
+                c = np.median(light, axis=0)
+        if inkfrac > 0.5 and float(c.max() - c.min()) < 40 and not forced:
+            continue                                     # ink: the silhouette shows here
+        # grow under the lines that bound it, but never into a neighbouring area
+        grown = cv2.dilate(f, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * reach + 1,) * 2)) & sil \
+            & ((lab == i) | (lab == 0)).astype(np.uint8)
+        near = np.linalg.norm(up - c.astype(np.float32), axis=2) < np.linalg.norm(up - ink_bgr, axis=2)
+        m = cv2.morphologyEx((grown & near).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) & grown
+        dt = cv2.distanceTransform(f, cv2.DIST_L2, 5)
+        yy, xx = np.unravel_index(int(np.argmax(dt)), dt.shape)
+        areas.append(dict(id=f"A{xx // S}_{yy // S}", name="", kind="area", mask=m, region=f, colour=hexof(c), parent="her",
+                          seed=[float(xx) / S, float(yy) / S]))
+    for name, at in dec.get("areas", {}).items():
+        pts = [at] if isinstance(at[0], (int, float)) else at
+        hit = []
+        for pt in pts:
+            X, Y = int(pt[0] * S), int(pt[1] * S)
+            for a in areas:
+                if a["mask"][Y, X] or outline_of(a["mask"])[Y, X]:
+                    if a not in hit:
+                        hit.append(a)
+                    break
+            else:
+                warnings.append(f"no area at {pt} for '{name}'")
+        if hit and hit[0]["name"] and hit[0]["name"] != name:
+            warnings.append(f"'{name}' and '{hit[0]['name']}' name the same area ({hit[0]['id']}); it keeps "
+                            f"'{name}'. If they are two things, the area is merged: wall it first")
+        if hit:                                        # several points: one area made of all of them
+            first = hit[0]
+            for a in hit[1:]:
+                first["mask"] = first["mask"] | a["mask"]
+                first["region"] = first["region"] | a["region"]
+                areas.remove(a)
+            first["name"] = name
+            first["joined"] = len(hit) > 1             # made of several parts on purpose
+            first["points"] = pts
+    areas = [a for a in areas if a["id"] not in drop]
+    named = {a["name"]: a for a in areas if a["name"]}
+    for p_ in dec.get("keep_areas", []):
+        X, Y = int(p_[0] * S), int(p_[1] * S)
+        if not any(a["mask"][Y, X] for a in areas) and not any(w.startswith(f"keep_areas {p_}") for w in warnings):
+            warnings.append(f"keep_areas {p_} kept nothing: no area is drawn there (too small, or the tool "
+                            f"judged it ink); note it in the review")
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(float(os.environ.get("NECK", "3.5")) * S),) * 2)
+    for a in areas:
+        op = cv2.morphologyEx(a["mask"].astype(np.uint8), cv2.MORPH_OPEN, disc)
+        n2, lab2, st2, _ = cv2.connectedComponentsWithStats(op, connectivity=4)
+        big = [j for j in range(1, n2) if st2[j, cv2.CC_STAT_AREA] >= 15 * S * S]
+        named_parts = {lab2[int(p[1] * S), int(p[0] * S)] for p in a.get("points", [])} & set(big)
+        if len(big) >= 2 and len(named_parts) < len(big):   # a part with none of its points: merged
+            # where each part joins the rest: the narrowest point on the shortest path between
+            # them inside the area, found at source scale
+            def shrink(m_):
+                return (cv2.resize(m_.astype(np.float32), (W // S, H // S), interpolation=cv2.INTER_AREA) > 0
+                        ).astype(np.uint8)
+            small = shrink(a["mask"] | a["region"])
+            width = cv2.distanceTransform(small, cv2.DIST_L2, 5)
+
+            def geodesic(seed):
+                dist = np.full(small.shape, 1e9)
+                cur = seed & small
+                dist[cur > 0] = 0
+                for step in range(1, 600):
+                    nxt = cv2.dilate(cur, np.ones((3, 3), np.uint8)) & small
+                    new_px = (nxt > 0) & (dist >= 1e9)
+                    if not new_px.any():
+                        break
+                    dist[new_px] = step
+                    cur = nxt
+                return dist
+            parts = [shrink(lab2 == j_) for j_ in big]
+            geo = [geodesic(p_) for p_ in parts]
+            necks = []
+            for k1 in range(len(big)):
+                for k2 in range(k1 + 1, len(big)):
+                    g = geo[k1] + geo[k2]
+                    others = sum(parts)
+                    ok = (small > 0) & (others == 0)
+                    if not (g[ok] < 1e9).any():
+                        continue
+                    on_path = (g <= g[ok].min() + 1) & ok
+                    # a pair joined only through a third part has no neck of its own
+                    if (g[ok].min() > min(geo[k1][parts[k2] > 0].min(), 1e9) + 2):
+                        continue
+                    cand = np.where(on_path, width, 1e9)
+                    yy, xx = np.unravel_index(int(np.argmin(cand)), cand.shape)
+                    necks.append((int(g[ok].min()), xx, yy, on_path))
+            necks.sort()
+            keep = necks[:len(big) - 1] or [(0, *[int(v) for v in np.argwhere(small).mean(axis=0)[::-1]])]
+            where = " and ".join(f"({k_[1]}, {k_[2]})" for k_ in keep)
+            # a picture: the source faded, the area's parts in colour, the joining paths in red
+            k3 = 3
+            pic = (cv2.resize(d.src, (d.w * k3, d.h * k3), interpolation=cv2.INTER_CUBIC) * 0.45 + 140).astype(np.uint8)
+            for c_, p_ in zip([(80, 200, 80), (200, 140, 60), (60, 160, 220), (160, 80, 200)], parts):
+                pm = cv2.resize(p_, (d.w * k3, d.h * k3), interpolation=cv2.INTER_NEAREST) > 0
+                pic[pm] = (0.5 * pic[pm] + 0.5 * np.array(c_)).astype(np.uint8)
+            for k_ in keep:
+                if len(k_) > 3:
+                    pm = cv2.resize(k_[3].astype(np.uint8), (d.w * k3, d.h * k3), interpolation=cv2.INTER_NEAREST) > 0
+                    pic[pm] = (0, 0, 230)
+            ys_, xs_ = np.nonzero(cv2.resize(small, (d.w * k3, d.h * k3), interpolation=cv2.INTER_NEAREST))
+            y0_, y1_ = max(0, ys_.min() - 30), ys_.max() + 30
+            x0_, x1_ = max(0, xs_.min() - 30), xs_.max() + 30
+            crop = np.ascontiguousarray(pic[y0_:y1_, x0_:x1_])
+            for x in range((x0_ // k3) // 10 * 10 + 10, x1_ // k3, 10):
+                cv2.line(crop, ((x * k3) - x0_, 0), ((x * k3) - x0_, 8), (200, 0, 200), 1)
+                cv2.putText(crop, str(x), ((x * k3) - x0_ + 2, 18), 0, 0.33, (200, 0, 200), 1)
+            for y in range((y0_ // k3) // 10 * 10 + 10, y1_ // k3, 10):
+                cv2.line(crop, (0, (y * k3) - y0_), (8, (y * k3) - y0_), (200, 0, 200), 1)
+                cv2.putText(crop, str(y), (10, (y * k3) - y0_ + 4), 0, 0.33, (200, 0, 200), 1)
+            cv2.imwrite(os.path.join(work, f"merged-{a['id']}.png"), crop)
+            warnings.append(f"area {a['id']}{' ' + a['name'] if a['name'] else ''} looks like {len(big)} regions "
+                            f"joined through narrow necks near {where} (merged-{a['id']}.png marks the parts in colour and "
+                            f"the paths that join them in red); if they are separate in the drawing, put a wall "
+                            f"across each red path where it passes between two lines")
+    # leftover ink nothing covers (pupils, marks) becomes small shapes
+    cov = dark | shape_all | linem
+    for a in areas:
+        if float(d.half[a["mask"] > 0].mean() if a["mask"].any() else 0) > 0.5:
+            cov |= a["mask"]                           # a coloured area (the shirt) covers its own ink
+    left = (d.half & mask & (1 - cv2.dilate(cov, np.ones((3, 3), np.uint8)))).astype(np.uint8)
+    left = cv2.morphologyEx(left, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    n, lab, stt, _ = cv2.connectedComponentsWithStats(left, connectivity=8)
+    extras = []
+    for i in range(1, n):
+        if stt[i, cv2.CC_STAT_AREA] < 2 * S * S:
+            continue
+        reg = cv2.dilate((lab == i).astype(np.uint8), np.ones((3, 3), np.uint8)) & d.half
+        cy, cx = [int(v) for v in np.argwhere(reg).mean(axis=0) / S]
+        extras.append(dict(id=f"X{cx}_{cy}", name="leftover ink", kind="shape", parent=None, mask=reg,
+                           colour=hexof(np.median(d.up[reg > 0], axis=0))))
+    # parents: a shape's named parent; a line or leftover inside a named area belongs to it
+    for s in shapes:
+        if s["parent"] and s["parent"] not in named:
+            warnings.append(f"shape '{s['name']}' names parent '{s['parent']}', which no area is called")
+        elif s["parent"]:
+            near = cv2.dilate(outline_of(named[s["parent"]]["mask"]), np.ones((3, 3), np.uint8), iterations=4 * S)
+            cy, cx = [int(v) for v in np.argwhere(s["mask"]).mean(axis=0)]
+            if not near[cy, cx]:
+                warnings.append(f"shape '{s['name']}' is centred at ({cx / S:.0f}, {cy / S:.0f}), more than 4 px "
+                                f"from its parent '{s['parent']}': is that the right parent?")
+    extras = [e for e in extras if e["id"] not in drop]
+    for e in extras:
+        for nm, a in named.items():
+            if (e["mask"] & outline_of(a["mask"])).sum() > 0.8 * e["mask"].sum():
+                e["parent"] = nm
+    shapes = [s for s in shapes if s["id"] not in drop]
+    line_nodes = []
+    for L in lines:
+        lm = stroke_mask((H, W), L["curves"], L["w"])
+        par = None
+        for nm, a in named.items():
+            reachm = cv2.dilate(a["mask"], np.ones((3, 3), np.uint8), iterations=3 * S)
+            if (lm & reachm).sum() > 0.8 * lm.sum():
+                par = nm
+        par = dec.get("line_parent", {}).get(L["id"], par)
+        sty = dec.get("line_style", {}).get(L["id"], {})
+        if sty:
+            L = dict(L, w=float(sty.get("width", L["w"])), col=sty.get("colour", L["col"]))
+        line_nodes.append(dict(id=L["id"], name="", kind="line", parent=par, curves=L["curves"],
+                               w=L["w"], colour=L["col"], mask=lm))
+    # lines that run on top of each other: centrelines within 1 px for 2.5 px or more
+    flat = {L["id"]: flatten_path(L["curves"], 0.3) for L in line_nodes}
+    for i1, A in enumerate(line_nodes):
+        for B in line_nodes[i1 + 1:]:
+            pa, pb = flat[A["id"]], flat[B["id"]]
+            if len(pa) < 2 or len(pb) < 2:
+                continue
+            if (pa.min(0) > pb.max(0) + 2).any() or (pb.min(0) > pa.max(0) + 2).any():
+                continue
+            short, other, ps, po = (A, B, pa, pb) if length(A["curves"]) <= length(B["curves"]) else (B, A, pb, pa)
+            near = np.min(np.linalg.norm(ps[:, None] - po[None], axis=2), axis=1) < 1.0
+            shared = near.mean() * length(short["curves"])
+            ok_ids = set(dec.get("keep_lines", []))
+            if shared >= 2.5 and near.mean() >= 0.25 and short["id"] not in ok_ids:
+                warnings.append(f"{short['id']} runs on top of {other['id']} for {shared:.0f} px "
+                                f"({near.mean():.0%} of it): one line drawn twice, or a fragment? drop it, "
+                                f"unless it carries the other into a junction")
+    # draw from the outside in
+    els, elements = [], []
+
+    def emit_fill(node, m):
+        loops = d._fit_region(m.astype(np.uint8), 0.35)
+        if not loops:
+            return
+        els.append(("fill", d_loops(loops), node["colour"]))
+        elements.append(dict(id=node["id"], name=node.get("name", ""), kind=node["kind"],
+                             parent=node.get("parent"), colour=node["colour"], box=bbox(m), loops=loops))
+    emit_fill(dict(id="her", name="her", kind="area", parent=None, colour=INK), sil)
+    for a in areas:
+        kids = [s for s in shapes + extras if s.get("parent") == a["name"] and a["name"]]
+        m = a["mask"] & sil
+        emit_fill(a, outline_of(m) & sil if kids else m)
+        clip = outline_of(m)
+        for s in kids:
+            emit_fill(s, s["mask"] & sil)      # belongs to the parent, but keeps its own outline
+        for L in line_nodes:
+            if a["name"] and L["parent"] == a["name"]:
+                els.append(("stroke", d_of(L["curves"]), L["colour"], L["w"]))
+                elements.append(dict(id=L["id"], name="", kind="line", parent=a["name"], colour=L["colour"],
+                                     box=bbox(L["mask"]), curves=L["curves"], w=L["w"]))
+    for s in shapes + extras:
+        if not s.get("parent") or s["parent"] not in named:
+            emit_fill(s, s["mask"] & sil)
+    for L in line_nodes:
+        if L["parent"] is None:
+            els.append(("stroke", d_of(L["curves"]), L["colour"], L["w"]))
+            elements.append(dict(id=L["id"], name="", kind="line", parent="her", colour=L["colour"],
+                                 box=bbox(L["mask"]), curves=L["curves"], w=L["w"]))
+    open(os.path.join(work, "out.svg"), "w").write(svg_of(els, d.w, d.h))
+    json.dump(elements, open(os.path.join(work, "elements.json"), "w"))
+    tree = {}
+    for e in elements:
+        tree.setdefault(e["parent"] or "scene", []).append(f'{e["id"]}{" " + e["name"] if e["name"] else ""}')
+    print("build:", len(elements), "elements")
+    for p, ch in tree.items():
+        print(f"  in {p}: {len(ch)}: " + ", ".join(ch))
+    for w in warnings:
+        print("WARNING:", w)
+
+
+# ------------------------------------------------------------------ render, views, score
+def render(d, elements, k=S, bg=(241, 246, 247)):
+    H, W = d.h * k, d.w * k
+    img = np.full((H, W, 3), bg, np.uint8)
+    for e in elements:
+        col = tuple(int(v) for v in bgr_of(e["colour"]))
+        if "loops" in e:
+            polys = [np.round(flatten_path(l, 0.2) * k).astype(np.int32) for l in e["loops"]]
+            cv2.fillPoly(img, polys, col)
+        else:
+            q = np.round(flatten_path(e["curves"], 0.1) * k).astype(np.int32)
+            cv2.polylines(img, [q], False, col, max(1, int(round(e["w"] * k))))
+    return img
+
+
+def labels(work, k=3):
+    d, st, dec = _load(work)
+    el = json.load(open(os.path.join(work, "elements.json")))
+    base = cv2.resize(d.src, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+    base = (base * 0.45 + 255 * 0.55).astype(np.uint8)
+    for e in el:
+        if e["kind"] == "line":
+            q = np.round(flatten_path(e["curves"], 0.3) * k).astype(np.int32)
+            cv2.polylines(base, [q], False, (200, 110, 0), 1)
+            m = q[len(q) // 2]
+            cv2.putText(base, e["id"], (int(m[0]) + 3, int(m[1])), 0, 0.35, (200, 110, 0), 1)
+        elif e["box"] and e["id"] != "her":
+            x0, y0, x1, y1 = [v * k for v in e["box"]]
+            col = (0, 150, 0) if e["id"].startswith("A") else (0, 0, 220)
+            cv2.rectangle(base, (int(x0), int(y0)), (int(x1), int(y1)), col, 1)
+            cv2.putText(base, e["id"] + (" " + e["name"] if e["name"] else ""), (int(x0) + 2, int(y0) + 11),
+                        0, 0.38, col, 1)
+    for x in range(0, d.w, 10):                        # ruler: SOURCE pixels (the picture is 3x)
+        cv2.line(base, (x * k, 0), (x * k, 6 if x % 50 else 12), (200, 0, 200), 1)
+        if x % 50 == 0:
+            cv2.putText(base, str(x), (x * k + 2, 22), 0, 0.35, (200, 0, 200), 1)
+    for y in range(0, d.h, 10):
+        cv2.line(base, (0, y * k), (6 if y % 50 else 12, y * k), (200, 0, 200), 1)
+        if y % 50 == 0:
+            cv2.putText(base, str(y), (14, y * k + 4), 0, 0.35, (200, 0, 200), 1)
+    cv2.imwrite(os.path.join(work, "labels.png"), base)
+
+
+def solo(work, ids, k=8):
+    d, st, dec = _load(work)
+    el = {e["id"]: e for e in json.load(open(os.path.join(work, "elements.json")))}
+    for i in ids:
+        if i not in el:
+            sys.exit(f"solo: no element {i} in the last build; ids now: {', '.join(sorted(el))}")
+        e = el[i]
+        x0, y0, x1, y1 = e["box"]
+        x0, y0 = max(0, int(x0) - 6), max(0, int(y0) - 6)
+        x1, y1 = min(d.w, int(x1) + 7), min(d.h, int(y1) + 7)
+        kk = max(3, min(k, int(700 / max(x1 - x0, y1 - y0))))
+        src = cv2.resize(d.src[y0:y1, x0:x1], None, fx=kk, fy=kk, interpolation=cv2.INTER_CUBIC)
+        faded = (src * 0.4 + 255 * 0.6).astype(np.uint8)
+        over = faded.copy()
+        lay = render(d, [e], k=kk, bg=(255, 0, 255))[y0 * kk:y1 * kk, x0 * kk:x1 * kk]
+        drawn = np.abs(lay.astype(int) - np.array([255, 0, 255])).max(axis=2) > 0
+        over[drawn] = (0.45 * over[drawn] + 0.55 * np.array([0, 0, 230])).astype(np.uint8)
+        alone = np.full_like(src, 150)                  # mid grey, so paper-coloured areas show
+        alone[drawn] = lay[drawn]
+        gap = np.full((src.shape[0], 6, 3), 90, np.uint8)
+        out = np.hstack([src, gap, over, gap, alone])
+        for x in range(x0 - x0 % 5 + 5, x1, 5):          # ruler in source pixels on every panel
+            for off in (0, src.shape[1] + 6, 2 * src.shape[1] + 12):
+                X = off + (x - x0) * kk
+                cv2.line(out, (X, out.shape[0] - (10 if x % 10 == 0 else 5)), (X, out.shape[0]), (200, 0, 200), 1)
+                if x % 10 == 0 and off == 0:
+                    cv2.putText(out, str(x), (X + 2, out.shape[0] - 12), 0, 0.33, (200, 0, 200), 1)
+        for y in range(y0 - y0 % 5 + 5, y1, 5):
+            Y = (y - y0) * kk
+            cv2.line(out, (0, Y), (10 if y % 10 == 0 else 5, Y), (200, 0, 200), 1)
+            if y % 10 == 0:
+                cv2.putText(out, str(y), (12, Y + 4), 0, 0.33, (200, 0, 200), 1)
+        cv2.putText(out, f"{i} {e['kind']} {e['name']}  source | over the source | alone", (4, 14), 0, 0.45,
+                    (200, 0, 200), 1)
+        cv2.imwrite(os.path.join(work, f"solo-{i}.png"), out)
+    print("solo:", ", ".join(f"solo-{i}.png" for i in ids))
+
+
+def score(work):
+    d, st, dec = _load(work)
+    el = json.load(open(os.path.join(work, "elements.json")))
+    k = S
+    src = cv2.resize(d.src, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC).astype(int)
+    out = render(d, el, k).astype(int)
+    mask = poly_mask((d.h * k, d.w * k), st["poly"]) > 0
+    paper = np.array([241, 246, 247])
+    a = np.abs(src - paper).max(axis=2)
+    b = np.abs(out - paper).max(axis=2)
+    miss = mask & (a > 110) & (b < 30)
+    add = mask & (a < 30) & (b > 110)
+    wrong = mask & (a > 110) & (b > 110) & (np.abs(src - out).max(axis=2) > 90)
+    tot = {"missing": int(miss.sum() / k / k), "added": int(add.sum() / k / k), "wrong colour": int(wrong.sum() / k / k)}
+    per = []
+    for e in el:
+        if not e["box"] or e["id"] == "her":
+            continue
+        x0, y0, x1, y1 = [int(v * k) for v in e["box"]]
+        sl = (slice(max(0, y0 - k), y1 + k), slice(max(0, x0 - k), x1 + k))
+        n = int((miss[sl].sum() + add[sl].sum() + wrong[sl].sum()) / k / k)
+        side = (e["box"][2] - e["box"][0]) + (e["box"][3] - e["box"][1])
+        per.append({"id": e["id"], "name": e["name"], "kind": e["kind"], "errors in its box": n,
+                    "per unit of size": round(n / max(side, 1.0), 2)})
+    per.sort(key=lambda r: -r["per unit of size"])
+    json.dump({"whole": tot, "elements": per}, open(os.path.join(work, "score.json"), "w"), indent=1)
+    vis = (src * 0.35 + 255 * 0.65).astype(np.uint8)
+    vis[miss] = (0, 0, 230)
+    vis[add] = (200, 0, 220)
+    vis[wrong] = (0, 140, 255)
+    vis = cv2.resize(vis, (d.w * 3, d.h * 3), interpolation=cv2.INTER_AREA)   # 3x, like labels.png
+    cv2.imwrite(os.path.join(work, "errors.png"), vis)
+    print("score:", tot)
+    print("most errors for their size:", ", ".join(f'{r["id"]} {r["per unit of size"]}' for r in per[:10]))
+
+
+def look(work, region, k=None):
+    d, st, dec = _load(work)
+    el = json.load(open(os.path.join(work, "elements.json")))
+    x0, y0, x1, y1 = [int(v) for v in region.split(",")]
+    k = k or max(3, int(600 / max(x1 - x0, y1 - y0)))
+    src = cv2.resize(d.src[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+    out = render(d, el, k)[y0 * k:y1 * k, x0 * k:x1 * k]
+    panels = []
+    for im in (src, out):
+        im = im.copy()
+        for x in range(x0 - x0 % 5 + 5, x1, 5):
+            cv2.line(im, ((x - x0) * k, 0), ((x - x0) * k, im.shape[0]), (255, 170, 170) if x % 10 else (230, 90, 90), 1)
+            if x % 10 == 0:
+                cv2.putText(im, str(x), ((x - x0) * k + 2, 10), 0, 0.3, (200, 0, 200), 1)
+        for y in range(y0 - y0 % 5 + 5, y1, 5):
+            cv2.line(im, (0, (y - y0) * k), (im.shape[1], (y - y0) * k), (255, 170, 170) if y % 10 else (230, 90, 90), 1)
+            if y % 10 == 0:
+                cv2.putText(im, str(y), (2, (y - y0) * k + 10), 0, 0.3, (200, 0, 200), 1)
+        panels.append(im)
+    name = f"look-{x0}_{y0}_{x1}_{y1}.png"
+    cv2.imwrite(os.path.join(work, name), np.hstack([panels[0], np.full((src.shape[0], 6, 3), 90, np.uint8), panels[1]]))
+    print(f"look: {name} (source | trace)")
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1]
+    if cmd == "prepare":
+        prepare(sys.argv[2], sys.argv[3])
+    elif cmd == "build":
+        build(sys.argv[2])
+        labels(sys.argv[2])
+    elif cmd == "solo":
+        solo(sys.argv[2], sys.argv[3:])
+    elif cmd == "score":
+        score(sys.argv[2])
+    elif cmd == "look":
+        look(sys.argv[2], sys.argv[3])
+    else:
+        raise SystemExit(__doc__)
