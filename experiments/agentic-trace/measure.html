@@ -1,0 +1,25 @@
+<!doctype html><html><body><pre id="o">…</pre><script>
+const poly=[[48,292],[44,250],[50,205],[62,170],[78,132],[100,96],[120,62],[156,44],[200,54],[222,96],[230,150],[236,168],[258,198],[268,196],[250,283],[176,283],[172,292]];
+const K=4, W=461*K, H=304*K;
+function load(src){return new Promise(r=>{const i=new Image();i.onload=()=>r(i);i.src=src+'?'+Math.random()})}
+function px(img){const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');g.fillStyle='#f6f6f2';g.fillRect(0,0,W,H);g.drawImage(img,0,0,W,H);return g.getImageData(0,0,W,H).data}
+(async()=>{
+ const m=document.createElement('canvas');m.width=W;m.height=H;const mg=m.getContext('2d');mg.beginPath();poly.forEach((p,i)=>i?mg.lineTo(p[0]*K,p[1]*K):mg.moveTo(p[0]*K,p[1]*K));mg.fill();const mask=mg.getImageData(0,0,W,H).data;
+ const src=px(await load('scene.png'));
+ const paper=[242,246,246];
+ const ink=(d,i)=>Math.max(Math.abs(d[i]-paper[0]),Math.abs(d[i+1]-paper[1]),Math.abs(d[i+2]-paper[2]));
+ let out='';
+ for(const f of ['out/whole-opt.svg','out/whole-fixed.svg','out/whole-junction-pruned.svg','out/whole-elements.svg','out/whole-nested-exact.svg','out/outline-scene.svg']){
+  const d=px(await load(f)); let miss=0,extra=0,wrong=0,n=0;
+  for(let i=0;i<d.length;i+=4){ if(!mask[i+3])continue; const a=ink(src,i),b=ink(d,i); n++;
+   if(a>110&&b<30)miss++; else if(a<30&&b>110)extra++; else if(a>110&&b>110&&Math.max(Math.abs(src[i]-d[i]),Math.abs(src[i+1]-d[i+1]),Math.abs(src[i+2]-d[i+2]))>90)wrong++;}
+  const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');const im=g.createImageData(W,H);
+  for(let i=0;i<d.length;i+=4){const a=ink(src,i),b=ink(d,i);let col=[255-a*0.5,255-a*0.5,255-a*0.5];
+   if(mask[i+3]){ if(a>110&&b<30)col=[230,0,0]; else if(a<30&&b>110)col=[220,0,200]; else if(a>110&&b>110&&Math.max(Math.abs(src[i]-d[i]),Math.abs(src[i+1]-d[i+1]),Math.abs(src[i+2]-d[i+2]))>90)col=[255,140,0];}
+   im.data[i]=col[0];im.data[i+1]=col[1];im.data[i+2]=col[2];im.data[i+3]=255;}
+  g.putImageData(im,0,0);c.style.width='920px';const l=document.createElement('div');l.textContent=f;document.body.append(l,c);
+  out+=f+': missing '+(miss/K/K).toFixed(0)+'  extra '+(extra/K/K).toFixed(0)+'  wrong colour '+(wrong/K/K).toFixed(0)+'  (scene px, of '+(n/K/K).toFixed(0)+')\n';
+ }
+ document.getElementById('o').textContent=out;
+})();
+</script></body></html>

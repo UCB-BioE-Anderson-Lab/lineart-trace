@@ -9,6 +9,10 @@ does not survive contact with a real drawing.
 Every claim here is a measurement that was actually taken. Where a number
 appears, it came from running the thing.
 
+The experiments toward an agentic tracer (an agent deciding structure, tools
+fitting geometry) are recorded separately, with their numbers and the scripts
+that rerun them: `docs/agentic-tracing-findings.md`.
+
 ---
 
 ## The premise
