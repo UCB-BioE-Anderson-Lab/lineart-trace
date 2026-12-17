@@ -98,8 +98,36 @@ through; it needs nothing of its own.
          "line_style": {"L32": {"width": 1.8, "colour": "#1d2022"}},
          "keep_areas": [[x, y]],
          "keep_lines": ["L12"],
-         "text":   [{"text": "Digest", "boxes": [[x0, y0, x1, y1]]}]
+         "text":   [{"text": "Digest", "boxes": [[x0, y0, x1, y1]]}],
+         "paths":  [{"name": "tube 1", "anchors": [[340.5, 172.5], [343.3, 196.5],
+                     [348.3, 202.2], [353.3, 196.5], [356.1, 172.5]],
+                     "stroke": 2.3, "fill": "auto", "symmetric": true,
+                     "replaces": ["*"]}]
        }
+
+   - `paths`: connect the dots. A drawn object (a tube, a rack, a bottle, a
+     rim) is a few anchors placed by eye where its contour turns, its curves
+     tuned to the pixels by `refine`. Use it wherever the trace comes out
+     wobblier or more detailed than the drawing: a drawing's curves are few
+     and smooth, a pixel chain's are many. Place as few anchors as the shape
+     needs: one where each curve begins and ends, one at the middle of a
+     round end (three on the base of a tube), one at each end of an open
+     line. Mark a sharp turn with a third value, `[x, y, 1]`, and it may turn
+     there; elsewhere the curve passes through smoothly. Put an anchor where
+     the curve changes, not where another line crosses it (an anchor on a
+     rack's edge bends the tube's wall there). `refine` keeps each anchor
+     within 1.5 px of where you put it and tunes its direction, the length
+     of each handle and the stroke's width.
+     `"closed": true` joins the last anchor to the first. `"stroke"` is the
+     outline's width (0 for none), `"colour"` its colour (the ink round it if
+     not given), `"fill"` a colour, or `"auto"` for the colour inside, or
+     left out for none. `"symmetric": true` makes the path its own mirror
+     image about an upright line: give the anchors in mirror pairs, and any on
+     the axis come out level. Paths are drawn in the order given, after the
+     trace and before the text, so list what is behind first (the rack, then
+     each tube's body, its rim, its lip). `"replaces"` takes elements out of
+     the trace by id, or `"*"` for all of it, when the paths redraw the whole
+     cell.
 
    - `text`: every word or run of lettering, as one block per label with a
      box per line of it, and the words it says. Its letters are traced as
@@ -240,7 +268,8 @@ through; it needs nothing of its own.
 
    `refine` moves every anchor point, each line's width and each element's
    colour until the trace, drawn as a browser draws it, differs as little as
-   it can from the source, pixel by pixel. It prints the mean colour
+   it can from the source, pixel by pixel; a path's anchors move only a
+   little, and its directions and handle lengths take the rest. It prints the mean colour
    difference before and after. It only moves what is there: a missing line,
    a line drawn twice or a wrong area is still yours to fix in
    `decisions.json`, and a rebuild discards the fitting, so refine last.

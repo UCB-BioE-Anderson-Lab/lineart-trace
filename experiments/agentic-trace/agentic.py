@@ -483,6 +483,262 @@ def _fit_region_holes(m):
     return loops
 
 
+# ------------------------------------------------------------------ connect the dots
+def _dir(a):
+    return np.array([np.cos(a), np.sin(a)])
+
+
+def _path_curves(pp):
+    """Cubic curves through a path's anchors: each anchor has a place, a direction
+    in and out (the same unless it is a corner) and a handle length each way."""
+    P, ang, ln, closed = np.array(pp["P"], float), pp["ang"], pp["len"], pp["closed"]
+    n = len(P)
+    out = []
+    for j in range(n if closed else n - 1):
+        a, b = P[j], P[(j + 1) % n]
+        jb = (j + 1) % n
+        c1 = a + ln[j][1] * _dir(ang[j][1])
+        c2 = b - ln[jb][0] * _dir(ang[jb][0])
+        out.append([[float(v) for v in q] for q in (a, c1, c2, b)])
+    return out
+
+
+def _path_init(spec):
+    pts = spec["anchors"]
+    P = np.array([q[:2] for q in pts], float)
+    corner = [len(q) > 2 and bool(q[2]) for q in pts]
+    closed = bool(spec.get("closed", False))
+    n = len(P)
+    ang, ln = [], []
+    for j in range(n):
+        prv = P[j - 1] if (closed or j > 0) else None
+        nxt = P[(j + 1) % n] if (closed or j < n - 1) else None
+        if prv is None:
+            t_in = t_out = nxt - P[j]
+        elif nxt is None:
+            t_in = t_out = P[j] - prv
+        elif corner[j]:
+            t_in, t_out = P[j] - prv, nxt - P[j]
+        else:
+            t_in = t_out = nxt - prv
+        ang.append([float(np.arctan2(t_in[1], t_in[0])), float(np.arctan2(t_out[1], t_out[0]))])
+        li = np.linalg.norm(P[j] - prv) / 3 if prv is not None else 0.0
+        lo = np.linalg.norm(nxt - P[j]) / 3 if nxt is not None else 0.0
+        ln.append([float(li), float(lo)])
+    pp = dict(P=P.tolist(), P0=P.tolist(), corner=corner, ang=ang, len=ln, closed=closed)
+    if spec.get("symmetric"):
+        # mirror pairs about an upright axis: each anchor's partner is the anchor
+        # nearest its mirror image; one on the axis is its own partner
+        X = float((P[:, 0].min() + P[:, 0].max()) / 2)
+        part = []
+        for j in range(n):
+            mx = np.array([2 * X - P[j, 0], P[j, 1]])
+            part.append(int(np.argmin(np.linalg.norm(P - mx, axis=1))))
+        pp["axis"], pp["partner"] = X, part
+        for j in range(n):
+            if part[j] == j:                     # on the axis: level, with equal handles
+                a = 0.0 if np.cos(ang[j][1]) >= 0 else np.pi
+                pp["ang"][j] = [a, a]
+                pp["P"][j][0] = X
+        _symmetrise(pp)
+    return pp
+
+
+def _symmetrise(pp):
+    """Copy each left anchor onto its right partner, mirrored; a mirror reverses
+    the path's direction, so in and out change places."""
+    if "axis" not in pp:
+        return
+    X = pp["axis"]
+    for j, q in enumerate(pp["partner"]):
+        if q == j:
+            pp["P"][j][0] = X
+            m = (pp["len"][j][0] + pp["len"][j][1]) / 2
+            pp["len"][j] = [m, m]
+        elif pp["P0"][j][0] < X:
+            pp["P"][q] = [2 * X - pp["P"][j][0], pp["P"][j][1]]
+            pp["ang"][q] = [-pp["ang"][j][1], -pp["ang"][j][0]]
+            pp["len"][q] = [pp["len"][j][1], pp["len"][j][0]]
+
+
+def _closed_loop(curves):
+    cs = [list(map(list, c)) for c in curves]
+    a, b = np.array(cs[-1][3]), np.array(cs[0][0])
+    if np.linalg.norm(a - b) > 1e-6:
+        cs.append([list(a), list(a + (b - a) / 3), list(a + 2 * (b - a) / 3), list(b)])
+    return cs
+
+
+def _stroke_colour(d, curves, w, cover=None):
+    """The ink of a stroke: the darkest third of the source in a band round it
+    (the band is wider than the line, so the line's own pixels are the dark ones)."""
+    m = np.zeros((d.h, d.w), np.uint8)
+    cv2.polylines(m, [np.round(flatten_path(curves, 0.3)).astype(np.int32)], False, 1, max(1, int(round(w + 2))))
+    if cover is not None:
+        m &= (~cover).astype(np.uint8)
+    px = d.src[m > 0].astype(np.float32)
+    if len(px) < 3:
+        return "#111111"
+    lum = px.mean(axis=1)
+    return hexof(np.median(px[lum <= np.percentile(lum, 33)], axis=0))
+
+
+def _path_elements(d, spec, k, warnings):
+    """A path the agent placed by eye: a fill, a stroke, or both."""
+    if len(spec.get("anchors", [])) < 2:
+        warnings.append(f"path {k} ({spec.get('name', '')}) needs two anchors or more")
+        return []
+    pp = _path_init(spec)
+    curves = _path_curves(pp)
+    w = float(spec.get("stroke", 2.0))
+    name = spec.get("name", "")
+    q = flatten_path(curves, 0.3)
+    out = []
+    fill = spec.get("fill")
+    if fill:
+        loop = _closed_loop(curves)
+        if fill == "auto":
+            m = np.zeros((d.h, d.w), np.uint8)
+            cv2.fillPoly(m, [np.round(flatten_path(loop, 0.3)).astype(np.int32)], 1)
+            m = cv2.erode(m, np.ones((int(w) + 3, int(w) + 3), np.uint8))
+            fill = hexof(np.median(d.src[m > 0], axis=0)) if m.sum() else "#ffffff"
+        out.append(dict(id=f"P{k}f", name=name, kind="path fill", parent=None, colour=fill,
+                        box=[float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max())],
+                        loops=[loop], pair=k))
+    if w > 0:
+        col = spec.get("colour")
+        if not col:
+            col = _stroke_colour(d, curves, w)
+        out.append(dict(id=f"P{k}", name=name, kind="path", parent=None, colour=col,
+                        colour_given=bool(spec.get("colour")),
+                        box=[float(q[:, 0].min() - w / 2), float(q[:, 1].min() - w / 2),
+                             float(q[:, 0].max() + w / 2), float(q[:, 1].max() + w / 2)],
+                        curves=curves, w=w, pair=k))
+    out[0]["path"] = pp
+    for e in out:
+        e.setdefault("path", pp)
+    return out
+
+
+def _tune_paths(d, el, k=4, rounds=3):
+    """For each path placed by eye: its anchors stay within a pixel and a half of
+    where they were put; their directions, handle lengths and the stroke's width
+    move until the drawing's pixels match the source's as closely as they can."""
+    src = d.src.astype(np.float32)
+    bg = tuple(int(v) for v in np.median(d.src.reshape(-1, 3), axis=0))
+    groups = {}
+    for i, e in enumerate(el):
+        if "pair" in e:
+            groups.setdefault(e["pair"], []).append(i)
+    for rnd in range(rounds):
+        for key, idx in groups.items():
+            pp = el[idx[0]]["path"]
+            stroke = [i for i in idx if "curves" in el[i]]
+
+            def regen():
+                _symmetrise(pp)
+                cs = _path_curves(pp)
+                for i in idx:
+                    el[i]["path"] = pp
+                    if "loops" in el[i]:
+                        el[i]["loops"] = [_closed_loop(cs)]
+                    else:
+                        el[i]["curves"] = cs
+            P = np.array(pp["P"])
+            wmax = max([el[i]["w"] for i in stroke] + [0])
+            x0, y0 = max(0, int(P[:, 0].min() - wmax - 6)), max(0, int(P[:, 1].min() - wmax - 6))
+            x1, y1 = min(d.w, int(P[:, 0].max() + wmax + 7)), min(d.h, int(P[:, 1].max() + wmax + 7))
+            H_, W_ = (y1 - y0) * k, (x1 - x0) * k
+            below = np.full((H_, W_, 3), bg, np.uint8)
+            above = np.zeros((H_, W_, 3), np.uint8)
+            amask = np.zeros((H_, W_), np.uint8)
+            for j, o in enumerate(el):
+                b = o.get("box")
+                if j in idx or not b or b[2] < x0 or b[0] > x1 or b[3] < y0 or b[1] > y1:
+                    continue
+                if j < idx[0]:
+                    _draw(below, o, k, x0, y0)
+                else:
+                    _draw(above, o, k, x0, y0, amask)
+            ab = amask > 0
+            target = src[y0:y1, x0:x1]
+
+            def cost():
+                img = below.copy()
+                for i in idx:
+                    _draw(img, el[i], k, x0, y0)
+                img[ab] = above[ab]
+                small = cv2.resize(img, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA).astype(np.float32)
+                return float(np.linalg.norm(small - target, axis=2).sum())
+
+            # the knobs: (get, set, step)
+            knobs = []
+            n = len(pp["P"])
+            P0 = np.array(pp["P0"])
+            sym = "axis" in pp
+            for j in range(n):
+                if sym and pp["partner"][j] != j and pp["P0"][j][0] > pp["axis"]:
+                    continue                         # a right anchor follows its left partner
+                on_axis = sym and pp["partner"][j] == j
+                for ax in ((1,) if on_axis else (0, 1)):
+                    def g(j=j, ax=ax): return pp["P"][j][ax]
+                    def s_(v, j=j, ax=ax):
+                        pp["P"][j][ax] = float(np.clip(v, P0[j][ax] - 1.5, P0[j][ax] + 1.5))
+                    knobs.append((g, s_, 0.4))
+                if on_axis:
+                    pass
+                elif pp["corner"][j]:
+                    for side in (0, 1):
+                        def g(j=j, side=side): return pp["ang"][j][side]
+                        def s_(v, j=j, side=side): pp["ang"][j][side] = v
+                        knobs.append((g, s_, 0.12))
+                else:
+                    def g(j=j): return pp["ang"][j][1]
+                    def s_(v, j=j): pp["ang"][j][0] = pp["ang"][j][1] = v
+                    knobs.append((g, s_, 0.12))
+                for side in (0, 1):
+                    if pp["len"][j][side] <= 0 and not pp["closed"]:
+                        continue
+                    def g(j=j, side=side): return pp["len"][j][side]
+                    def s_(v, j=j, side=side): pp["len"][j][side] = max(0.0, v)
+                    knobs.append((g, s_, 0.8))
+            if sym:
+                def g(): return pp["axis"]
+                def s_(v):
+                    pp["axis"] = float(np.clip(v, pp["P0"][0][0] * 0 + v, v))
+                knobs.append((g, s_, 0.3))
+            for i in stroke:
+                def g(i=i): return el[i]["w"]
+                def s_(v, i=i): el[i]["w"] = float(max(0.5, v))
+                knobs.append((g, s_, 0.3))
+            regen()
+            for i in stroke:
+                if not el[i].get("colour_given"):
+                    el[i]["colour"] = _stroke_colour(d, el[i]["curves"], el[i]["w"])
+            best = cost()
+            for scale in (1.0, 0.5, 0.25):
+                improved = True
+                while improved:
+                    improved = False
+                    for g, s_, st in knobs:
+                        for sgn in (1, -1):
+                            old = g()
+                            s_(old + sgn * st * scale)
+                            regen()
+                            c = cost()
+                            if c < best - 1e-3:
+                                best, improved = c, True
+                                break
+                            s_(old)
+                            regen()
+    for e in el:
+        if "pair" in e:
+            q = flatten_path(e["loops"][0] if "loops" in e else e["curves"], 0.3)
+            hw = e.get("w", 0) / 2 if "curves" in e else 0
+            e["box"] = [float(q[:, 0].min() - hw), float(q[:, 1].min() - hw),
+                        float(q[:, 0].max() + hw), float(q[:, 1].max() + hw)]
+
+
 def build(work):
     d, st, dec = _load(work)
     H, W = d.ink.shape
@@ -821,6 +1077,33 @@ def build(work):
             els.append(("stroke", d_of(L["curves"]), L["colour"], L["w"]))
             elements.append(dict(id=L["id"], name="", kind="line", parent="her", colour=L["colour"],
                                  box=bbox(L["mask"]), curves=L["curves"], w=L["w"]))
+    # paths drawn by connecting the dots: they replace what they name
+    gone_ids = set()
+    for spec in dec.get("paths", []):
+        gone_ids |= set(spec.get("replaces", []))
+    if gone_ids:
+        everything = "*" in gone_ids
+        keep = [i for i, e in enumerate(elements) if not (everything or e["id"] in gone_ids)]
+        unknown = gone_ids - {"*"} - {e["id"] for e in elements}
+        if unknown:
+            warnings.append(f"paths replace {', '.join(sorted(unknown))}, which the trace does not have")
+        elements = [elements[i] for i in keep]
+        els = []
+        for e in elements:
+            tup = lambda cs: [[tuple(q) for q in c] for c in cs]
+            if "loops" in e:
+                els.append(("text", d_loops([tup(l) for l in e["loops"]]), e["colour"], e["name"])
+                           if e["kind"] == "text" else ("fill", d_loops([tup(l) for l in e["loops"]]), e["colour"]))
+            else:
+                els.append(("stroke", d_of(tup(e["curves"])), e["colour"], e["w"]))
+    for k_, spec in enumerate(dec.get("paths", [])):
+        tup = lambda cs: [[tuple(q) for q in c] for c in cs]
+        for e in _path_elements(d, spec, k_, warnings):
+            elements.append(e)
+            if "loops" in e:
+                els.append(("fill", d_loops([tup(l) for l in e["loops"]]), e["colour"]))
+            else:
+                els.append(("stroke", d_of(tup(e["curves"]), e["path"]["closed"]), e["colour"], e["w"]))
     for k_, t in enumerate(dec.get("text", [])):
         for e in _text_block(d, t, k_, warnings, sil):
             if e["kind"] == "ground":
@@ -1080,6 +1363,8 @@ def _set_params(e, pts, index):
 
 
 def _draw(img, e, k, ox, oy, mask=None):
+    if e.get("gone"):
+        return
     col = tuple(int(v) for v in bgr_of(e["colour"]))
     off = np.array([ox, oy], np.float64)
     if "loops" in e:
@@ -1111,7 +1396,8 @@ def refine(work, rounds=2, k=4, only=None):
     src = d.src.astype(np.float32)
     bg = tuple(int(v) for v in np.median(d.src.reshape(-1, 3), axis=0))
     before = float(deviation(d.src, paint(d, el))[0].mean())
-    order = [i for i in range(len(el)) if el[i].get("box") and el[i]["kind"] != "text"]
+    order = [i for i in range(len(el)) if el[i].get("box") and el[i]["kind"] not in ("text", "ground")
+             and "pair" not in el[i]]
     if only:
         order = [i for i in order if el[i]["id"] in only]
 
@@ -1209,6 +1495,131 @@ def refine(work, rounds=2, k=4, only=None):
             xs, ys = pts[:, 0], pts[:, 1]
             hw = (e.get("w", 0) or 0) / 2
             e["box"] = [float(xs.min() - hw), float(ys.min() - hw), float(xs.max() + hw), float(ys.max() + hw)]
+    # ---- fewer points: a drawing's curves are simpler than a pixel chain. Two curves
+    # become one, and a line or mark goes, when the trace drifts from the source by
+    # no more than the element's tolerance in pixels along it (decisions "smooth").
+    from lineart_trace.fitting import _chord_params, _solve
+    smooth = dec.get("smooth", {})
+    tol_of = lambda e: float(smooth.get(e["id"], smooth.get("default", 0.0)))
+    INK = 300.0                     # colour difference of one pixel moved off a line's edge
+    if any("pair" in e for e in el):
+        _tune_paths(d, el, k)
+    npts_before = sum(len(_params_of(e)[0]) for e in el if e.get("box") and e["kind"] != "text")
+
+    def length(cs):
+        q = flatten_path(cs, 0.3)
+        return float(np.hypot(*np.diff(q, axis=0).T).sum()) if len(q) > 1 else 0.0
+
+    def unit(v, alt):
+        v = np.asarray(v, float)
+        n = np.linalg.norm(v)
+        if n < 1e-6:
+            v, n = np.asarray(alt, float), np.linalg.norm(alt)
+        return v / max(n, 1e-9)
+
+    def merge(c1, c2):
+        pts_ = np.vstack([flatten_path([c1], 0.15), flatten_path([c2], 0.15)[1:]])
+        p0, p3 = np.array(c1[0], float), np.array(c2[3], float)
+        t1 = unit(np.array(c1[1], float) - p0, pts_[1] - p0)
+        t2 = unit(np.array(c2[2], float) - p3, pts_[-2] - p3)
+        c = _solve(pts_, _chord_params(pts_), t1, t2)
+        return [[float(v) for v in q] for q in c]
+
+    def polish(e, li, ci, cost):
+        pts, index = _params_of(e)
+        mine = sorted(set(index[li][ci]))
+        best = cost(e)
+        for step in (0.5, 0.25, 0.12):
+            improved = True
+            while improved:
+                improved = False
+                for pi in mine:
+                    for ax in (0, 1):
+                        for sgn in (1, -1):
+                            pts[pi, ax] += sgn * step
+                            _set_params(e, pts, index)
+                            c = cost(e)
+                            if c < best - 1e-3:
+                                best, improved = c, True
+                                break
+                            pts[pi, ax] -= sgn * step
+                            _set_params(e, pts, index)
+        return best
+
+    merges = 0
+    for i in order:
+        e = el[i]
+        tol = tol_of(e)
+        if tol <= 0:
+            continue
+        closed = "loops" in e
+        pad = 2 + (e.get("w", 0) or 0)
+        tried = set()
+        while True:
+            paths = e["loops"] if closed else [e["curves"]]
+            done_one = False
+            for li, cs in enumerate(paths):
+                n = len(cs)
+                if n < (3 if closed else 2):
+                    continue
+                for ci in range(n if closed else n - 1):
+                    cj = (ci + 1) % n
+                    key = (li, json.dumps(cs[ci]), json.dumps(cs[cj]))
+                    if key in tried:
+                        continue
+                    tried.add(key)
+                    pts_ = np.array(cs[ci] + cs[cj], float)
+                    lo, hi = pts_.min(axis=0) - pad - 1, pts_.max(axis=0) + pad + 1
+                    cost, _, _, _ = window(i, lo[0], lo[1], hi[0], hi[1])
+                    base = cost(e)
+                    trial = json.loads(json.dumps(e))
+                    tp = trial["loops"][li] if closed else trial["curves"]
+                    m = merge(cs[ci], cs[cj])
+                    if closed and cj == 0:           # the loop's seam: the merged curve leads
+                        tp[0] = m
+                        del tp[n - 1]
+                        at = 0
+                    else:
+                        tp[ci] = m
+                        del tp[cj]
+                        at = ci
+                    if closed:                       # keep the loop closed on its first point
+                        tp[-1][3] = list(tp[0][0])
+                    got = polish(trial, li, at, cost)
+                    if got - base <= tol * INK * length([m]):
+                        e.clear()
+                        e.update(trial)
+                        merges += 1
+                        done_one = True
+                        break
+                if done_one:
+                    break
+            if not done_one:
+                break
+    # ---- lines and marks that add nothing: a line drawn twice, a stroke under ink
+    gone = 0
+    for i in order:
+        e = el[i]
+        if e["kind"] not in ("line", "shape") or tol_of(e) <= 0:
+            continue
+        b = e["box"]
+        cost, _, _, _ = window(i, b[0] - 2, b[1] - 2, b[2] + 2, b[3] + 2)
+        cs = e["curves"] if "curves" in e else e["loops"][0]
+        if cost(dict(e, gone=True)) - cost(e) <= tol_of(e) * INK * length(cs) * (1 if "curves" in e else 0.5):
+            e["gone"] = True
+            gone += 1
+    removed = [e["id"] for e in el if e.get("gone")]
+    el = [e for e in el if not e.get("gone")]
+    for e in el:
+        if e.get("box") and e["kind"] != "text" and "pair" not in e:
+            pts, _ = _params_of(e)
+            hw = (e.get("w", 0) or 0) / 2
+            e["box"] = [float(pts[:, 0].min() - hw), float(pts[:, 1].min() - hw),
+                        float(pts[:, 0].max() + hw), float(pts[:, 1].max() + hw)]
+    npts_after = sum(len(_params_of(e)[0]) for e in el if e.get("box") and e["kind"] != "text")
+    print(f"simplify: {npts_before} points -> {npts_after}; {merges} pairs of curves made one; "
+          f"removed {', '.join(removed) or 'nothing'}")
+
     after = float(deviation(d.src, paint(d, el))[0].mean())
     json.dump(el, open(path, "w"))
     _write_svg(work, d, el)
@@ -1225,7 +1636,7 @@ def _write_svg(work, d, el):
             dd = d_loops([tup(l) for l in e["loops"]])
             els.append(("text", dd, e["colour"], e["name"]) if e["kind"] == "text" else ("fill", dd, e["colour"]))
         else:
-            els.append(("stroke", d_of(tup(e["curves"])), e["colour"], e["w"]))
+            els.append(("stroke", d_of(tup(e["curves"]), bool(e.get("path", {}).get("closed"))), e["colour"], e["w"]))
     open(os.path.join(work, "out.svg"), "w").write(svg_of(els, d.w, d.h))
 
 
