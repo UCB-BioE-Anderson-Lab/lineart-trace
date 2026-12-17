@@ -12,7 +12,14 @@ line in the drawing and optimises it against the ink's edges; you look at the
 drawing and say what each thing *is*, and then you review every element until
 each one is right.
 
-This skill takes one picture of one figure and returns its SVG. Getting the
+This skill takes one picture of one figure and returns its SVG. It suits a
+connected drawing in dark ink with coloured areas between its lines (a
+person, a plant, an instrument). It does not suit these yet, so leave them to
+the animator's own trace: text (letters fuse and their holes fill); a cell
+with several separate pieces (`outline: auto` keeps only the largest, and
+the score cannot see what it left out); a figure cut open by the cell's edge
+(its open parts get no areas); coloured line art and flat solid marks (their
+strokes are set aside as the edge of a mass, always drawn near black). Getting the
 picture is not its job: a storyboard or atlas sheet is cut into cells by the
 `stage-a-comic` skill, which hands each object's cell here when the object
 must be traced well.

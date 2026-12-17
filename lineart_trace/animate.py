@@ -34,7 +34,11 @@ object overrides any tracing setting for it, and ``"correction": "file.json"``
 applies a correction written against the pieces ``animate --export
 slide.object DIR`` gives (see `pathfinder`). Depth is measured too; ``"front": true`` or
 ``"back": true`` overrides it (a pipette held in a gloved hand, which the
-measurement puts behind the person holding it). ``"backing": false`` drops
+measurement puts behind the person holding it). ``"svg": "file.svg"`` replaces
+an object's trace with an SVG of its cell made elsewhere (by the trace-by-agent
+skill, or by hand): drawn in the cell's coordinates, it is shifted by where the
+object's ink sits in the cell, its paper background is dropped, and it is not
+scored here. ``"backing": false`` drops
 the paper backing, for open line work drawn over something (a grid over a
 dish), whose filled outline would hide what it is drawn over.
 
@@ -50,6 +54,7 @@ finished. Each slide's finished scene is also written as a still.
 """
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
@@ -150,8 +155,9 @@ def build_slide(spec: Dict, base_dir: str = ".", trace: bool = True) -> Slide:
             places[i] = compose.register(scene, patch, (gx, gy), 8,
                                          np.arange(s0 - 0.03, s0 + 0.0301, 0.01))
     objs = []
-    for spec_o, (n, name, (patch, ink, _, _)), (x, y, s, sc) in zip(spec["objects"], crops, places):
+    for spec_o, (n, name, (patch, ink, cx0, cy0)), (x, y, s, sc) in zip(spec["objects"], crops, places):
         o = compose.Placed(n, name, patch, ink, compose.silhouette(ink), x, y, s, sc)
+        o.extra["in_cell"] = (cx0, cy0)
         if spec_o.get("clip"):
             compose.clip_to_scene(o, scene, paper)
         if spec_o.get("backing") is False:
@@ -171,6 +177,14 @@ def build_slide(spec: Dict, base_dir: str = ".", trace: bool = True) -> Slide:
     sl.scene = scene
     if trace:
         for spec_o, o in zip(spec["objects"], objs):
+            if spec_o.get("svg"):
+                if spec_o.get("from_scene"):
+                    raise ValueError(f"object {o.name}: svg is drawn in its cell, so it cannot take from_scene")
+                path = spec_o["svg"] if os.path.isabs(spec_o["svg"]) else os.path.join(base_dir, spec_o["svg"])
+                sl.traces.append(SvgTrace.read(path, *o.extra["in_cell"]))
+                sl.trace_scores.append({"name": o.name, "missing": 0, "extra": 0, "wrong": 0, "near": 0,
+                                        "bad": 0, "corrected": "own svg"})
+                continue
             res, doc, notes = trace_one(spec_o, o, paper, base_dir)
             sl.traces.append(res)
             d = diff.diff(o.patch, diff.painted(doc, paper), paper)
@@ -180,6 +194,28 @@ def build_slide(spec: Dict, base_dir: str = ".", trace: bool = True) -> Slide:
                                     "bad": c["missing"] + c["extra"] + c["wrong"],
                                     "corrected": notes})
     return sl
+
+
+class SvgTrace:
+    """An object's trace given as an SVG of its whole cell, made elsewhere."""
+
+    def __init__(self, body: str, dx: float, dy: float):
+        self.body, self.dx, self.dy = body, dx, dy
+
+    @classmethod
+    def read(cls, path: str, dx: float, dy: float) -> "SvgTrace":
+        with open(path) as f:
+            text = f.read()
+        m = re.search(r"<svg\b[^>]*>(.*)</svg>", text, re.S)
+        if not m:
+            raise ValueError(f"{path}: not an SVG")
+        body = m.group(1)
+        # the cell's paper: a rect with no position, the first thing drawn
+        body = re.sub(r"^\s*<rect\b(?![^>]*\b[xy]=)[^>]*/>", "", body, count=1)
+        return cls(body, dx, dy)
+
+    def to_svg_group(self, *args, **kw) -> str:
+        return f'<g transform="translate({-self.dx:.1f} {-self.dy:.1f})">{self.body}</g>'
 
 
 def trace_one(spec_o: Dict, o: compose.Placed, paper, base_dir: str = "."):
@@ -237,15 +273,20 @@ def build(board: Dict, trace: bool = True) -> List[Slide]:
     return [build_slide(s, board.get("_dir", "."), trace) for s in board["slides"]]
 
 
-def _backing(o: compose.Placed, fill: str) -> str:
+def _outline_d(o: compose.Placed, holes: bool = False) -> str:
     loops = region_contours(o.sil, 16)
     ds = []
     for group in loops:
-        outer = group[0]
-        c = fit_curve(outer, 1.0, closed=True)
-        if c:
-            ds.append(_path_d(c, 1.0, 0.0, 0.0, 1, True))
-    return f'<path class="back" fill="{fill}" stroke="none" d="{" ".join(ds)}"/>' if ds else ""
+        for ring in (group if holes else group[:1]):
+            c = fit_curve(ring, 1.0, closed=True)
+            if c:
+                ds.append(_path_d(c, 1.0, 0.0, 0.0, 1, True))
+    return " ".join(ds)
+
+
+def _backing(o: compose.Placed, fill: str) -> str:
+    d = _outline_d(o)
+    return f'<path class="back" fill="{fill}" stroke="none" d="{d}"/>' if d else ""
 
 
 def _slide_body(sl: Slide, prefix: str, anim: Optional[List[str]] = None) -> str:
@@ -255,6 +296,17 @@ def _slide_body(sl: Slide, prefix: str, anim: Optional[List[str]] = None) -> str
         o = sl.objects[i]
         res = sl.traces[i]
         cls = f' class="o {anim[i]}"' if anim else ""
+        if isinstance(res, SvgTrace):
+            # an SVG of the whole cell paints only inside the object's own outline
+            cid = f"clip-{prefix}-{o.name}".replace(".", "-")
+            # open line work (no backing) is clipped to its ink, holes and all
+            d = _outline_d(o, holes=not o.extra.get("backing", True))
+            body = (f'<clipPath id="{cid}"><path clip-rule="evenodd" d="{d}"/></clipPath>'
+                    f'<g clip-path="url(#{cid})">{res.to_svg_group()}</g>') if d else res.to_svg_group()
+            out.append(f'<g{cls} data-part="{prefix}.{o.name}" data-cell="{o.n:02d}" '
+                       f'transform="translate({o.x:.1f} {o.y:.1f}) scale({o.scale:.4f})">'
+                       f'{_backing(o, paper) if o.extra.get("backing", True) else ""}{body}</g>')
+            continue
         out.append(f'<g{cls} data-part="{prefix}.{o.name}" data-cell="{o.n:02d}" '
                    f'transform="translate({o.x:.1f} {o.y:.1f}) scale({o.scale:.4f})">'
                    f'{_backing(o, paper) if o.extra.get("backing", True) else ""}{res.to_svg_group(1.0, 0, 0, "#17212b")}</g>')

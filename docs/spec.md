@@ -318,6 +318,13 @@ objects appear.
   atlas scale the tracer's defaults turn hair to blobs, cut the tail off a p,
   and hollow a solid shape. Each trace is scored against its object's ink as
   an SVG viewer paints it.
+- **Traced elsewhere.** An object that must look right up close may name an
+  SVG of its own cell (`svg`), traced by the trace-by-agent skill or by hand.
+  It replaces the object's trace: drawn in the cell's coordinates, it is
+  shifted by where the object's ink sits in the cell, its paper background
+  is dropped, and it is clipped to the object's outline, so it hides nothing
+  but what its backing hides. It is
+  scored by whatever made it, not here.
 - **Timing.** Times are words or milliseconds. *high* (250 ms) is the gap
   between objects while a scene builds and the default; *medium* (750 ms) is
   a longer gap before an object the eye should go to, typically the last, the

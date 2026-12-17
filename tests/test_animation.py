@@ -5,6 +5,7 @@ every position here is known: cell 00's scene draws each object at 0.9 of its
 cell size, offset (18, 14) inside the cell, and the cell is cut 2 px outside
 the drawn corner (the marks' outer edge).
 """
+import json
 import os
 import re
 
@@ -173,3 +174,23 @@ def test_keyframes_hide_fade_in_hold_and_clear():
     k = timeline.keyframes("k", 1000, 9000, 10000, 200, 500)
     assert k == ("@keyframes k{0.0000%{opacity:0} 10.0000%{opacity:0} 12.0000%{opacity:1} "
                  "85.0000%{opacity:1} 90.0000%{opacity:0} 100.0000%{opacity:0}}")
+
+
+def test_an_object_may_take_an_svg_of_its_cell_in_place_of_its_trace(tmp_path):
+    board = animate.load_board(BOARD)
+    spec = json.loads(json.dumps(board["slides"][0]))
+    plain = animate.build_slide(spec, board["_dir"], trace=False)
+    o = plain.objects[0]
+    cx0, cy0 = o.extra["in_cell"]
+    svg = tmp_path / "own.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">'
+                   '<rect width="300" height="300" fill="#fafafa"/>'
+                   '<path d="M10 10 L20 20" stroke="#000" data-mark="own"/></svg>')
+    spec["objects"][0]["svg"] = str(svg)
+    sl = animate.build_slide(spec, board["_dir"])
+    out = animate.still_svg(sl)
+    assert 'data-mark="own"' in out
+    assert f'translate({-cx0:.1f} {-cy0:.1f})' in out
+    assert 'fill="#fafafa"' not in out              # the cell's paper would hide what is behind
+    assert sl.trace_scores[0]["corrected"] == "own svg"
+    assert "clip-path=\"url(#clip-" in out           # it paints only inside the object's outline

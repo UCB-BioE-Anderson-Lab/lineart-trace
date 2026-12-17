@@ -570,7 +570,7 @@ def build(work):
                     cand = np.where(on_path, width, 1e9)
                     yy, xx = np.unravel_index(int(np.argmin(cand)), cand.shape)
                     necks.append((int(g[ok].min()), xx, yy, on_path))
-            necks.sort()
+            necks.sort(key=lambda t: t[:3])        # the paths themselves are arrays: never compare them
             keep = necks[:len(big) - 1] or [(0, *[int(v) for v in np.argwhere(small).mean(axis=0)[::-1]])]
             where = " and ".join(f"({k_[1]}, {k_[2]})" for k_ in keep)
             # a picture: the source faded, the area's parts in colour, the joining paths in red
