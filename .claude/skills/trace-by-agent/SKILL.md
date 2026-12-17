@@ -12,14 +12,14 @@ line in the drawing and optimises it against the ink's edges; you look at the
 drawing and say what each thing *is*, and then you review every element until
 each one is right.
 
-This skill takes one picture of one figure and returns its SVG. It suits a
-connected drawing in dark ink with coloured areas between its lines (a
-person, a plant, an instrument). It does not suit these yet, so leave them to
-the animator's own trace: text (letters fuse and their holes fill); a cell
-with several separate pieces (`outline: auto` keeps only the largest, and
-the score cannot see what it left out); a figure cut open by the cell's edge
-(its open parts get no areas); coloured line art and flat solid marks (their
-strokes are set aside as the edge of a mass, always drawn near black). Getting the
+This skill takes one picture of one object and returns its SVG. It suits
+drawings in ink with coloured areas between their lines (a person, a plant,
+an instrument, a diagram) and their lettering (give every word a `text`
+block). A cell may hold several separate pieces (a label, an arrow, an icon):
+every piece is traced. It does not suit these yet, so leave them to the
+animator's own trace: a figure cut open by the cell's edge (its open parts
+get no areas); coloured line art and flat solid marks (their strokes are set
+aside as the edge of a mass, always drawn near black). Getting the
 picture is not its job: a storyboard or atlas sheet is cut into cells by the
 `stage-a-comic` skill, which hands each object's cell here when the object
 must be traced well.
@@ -97,8 +97,27 @@ through; it needs nothing of its own.
          "line_parent": {"L7": "skin"},
          "line_style": {"L32": {"width": 1.8, "colour": "#1d2022"}},
          "keep_areas": [[x, y]],
-         "keep_lines": ["L12"]
+         "keep_lines": ["L12"],
+         "text":   [{"text": "Digest", "boxes": [[x0, y0, x1, y1]]}]
        }
+
+   - `text`: every word or run of lettering, as one block per label with a
+     box per line of it, and the words it says. Its letters are traced as
+     shapes, holes and dots kept, in the text's colour, over a patch of the
+     colour behind them that fills the box wherever the drawing is; light text on a coloured box
+     works the same as dark text on paper. Lines inside the box are taken out.
+     Keep each box round whole letters (descenders and dots too) and clear of
+     any line or outline that is not lettering (a speech bubble's edge, a
+     box's frame), or the patch hides it; `build` warns when letters run
+     across a box's edge. Text on a small coloured shape (a numeral on a
+     disc) needs its box inside the shape, so the shape's colour is the
+     commonest one in it. Several lines of one label are one block, a box per
+     line, the words with `\n` between lines; a line may take two boxes to
+     step round something beside it. Look for a seam where the patch meets
+     the colour round it; `"ground"` sets the patch's colour and `"colour"`
+     the letters', where the tool picks them wrong. Never trace lettering as
+     lines or shapes. For a cell that is only text, skip the review of areas:
+     check each block's letters in `look`, a narrow region at a time.
 
    - `areas`: name the areas that hold other elements, by a point well inside
      each (on the skin, not on a line). Unnamed areas are still drawn. When a
@@ -232,5 +251,7 @@ through; it needs nothing of its own.
 - A mark is a line when most of its length is one weight, even if its ends
   taper (a fold in the coat). It is a shape when its weight changes along
   it (a brow thick at one end), or it is a filled form (a pupil, a lip).
-- `outline: auto` takes the figure's outer edge from the drawing; paper
-  outside the figure is not traced.
+- `outline: auto` takes every piece of ink in the cell, each with its own
+  outer edge (crop marks at the cell's edge are left out); paper outside
+  them is not traced. The score counts the whole picture, so a piece left
+  out shows as missing ink.

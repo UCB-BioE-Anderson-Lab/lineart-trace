@@ -46,6 +46,7 @@ from agent import S, Drawing, d_loops, d_of, svg_of, inside  # noqa: E402
 from join import join_chains, fit_cornered, profile  # noqa: E402
 from optim import Judge, optimise, to_vec, to_curves, kink  # noqa: E402
 from lineart_trace.raster import flatten_path  # noqa: E402
+from lineart_trace.fitting import fit_curve  # noqa: E402
 from lineart_trace.color import separate_colors  # noqa: E402
 
 INK = "#1d2022"
@@ -61,15 +62,37 @@ def bgr_of(hexc):
 
 
 def auto_outline(img):
+    """Every piece of the drawing: one polygon round each separate piece of ink
+    (a figure, an arrow beside it, a word), less crop marks left at the edge."""
     pap = np.median(img.reshape(-1, 3), axis=0)
     ink = (np.abs(img.astype(int) - pap).max(axis=2) > 60).astype(np.uint8)
+    h, w = ink.shape
+    n, lab, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    for i in range(1, n):
+        x, y, bw, bh, a = st[i]
+        if (x <= 1 or y <= 1 or x + bw >= w - 1 or y + bh >= h - 1) and (min(bw, bh) <= 5 or a < 150):
+            ink[lab == i] = 0                          # crop marks and frame lines from the sheet
     ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
-    n, lab, st, _ = cv2.connectedComponentsWithStats(ink)
-    big = (lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))).astype(np.uint8)
-    big = cv2.dilate(big, np.ones((7, 7), np.uint8))
-    cs, _ = cv2.findContours(big, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    c = cv2.approxPolyDP(max(cs, key=cv2.contourArea), 1.0, True)
-    return [(float(x), float(y)) for [[x, y]] in c]
+    ink = cv2.dilate(ink, np.ones((7, 7), np.uint8))
+    cs, _ = cv2.findContours(ink, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    polys = []
+    for c in sorted(cs, key=cv2.contourArea, reverse=True):
+        if cv2.contourArea(c) < 40:
+            continue
+        c = cv2.approxPolyDP(c, 1.0, True)
+        polys.append([(float(x), float(y)) for [[x, y]] in c])
+    return polys
+
+
+def as_polys(outline):
+    """An outline as a list of polygons: one polygon, or several."""
+    if outline and isinstance(outline[0][0], (list, tuple)):
+        return [[tuple(p) for p in q] for q in outline]
+    return [[tuple(p) for p in outline]]
+
+
+def inside_any(polys, pts):
+    return np.any([inside(q, pts) for q in polys], axis=0)
 
 
 def stroke_mask(shape, curves, w, thick=None):
@@ -79,9 +102,10 @@ def stroke_mask(shape, curves, w, thick=None):
     return m
 
 
-def poly_mask(shape, poly):
+def poly_mask(shape, poly, k=S):
     m = np.zeros(shape, np.uint8)
-    cv2.fillPoly(m, [(np.asarray(poly) * S).astype(np.int32)], 1)
+    for q in as_polys(poly):
+        cv2.fillPoly(m, [(np.asarray(q) * k).astype(np.int32)], 1)
     return m
 
 
@@ -320,7 +344,7 @@ def prepare(image, work):
     os.makedirs(work, exist_ok=True)
     d = Drawing(image)
     poly = auto_outline(d.src)
-    mine = [c for c in d.chains if inside(poly, c["pts"]).mean() >= 0.7]
+    mine = [c for c in d.chains if inside_any(poly, c["pts"]).mean() >= 0.7]
     paths, _ = join_chains(mine)
     lines = []
     for p in paths:
@@ -366,9 +390,97 @@ def _load(work):
     st = pickle.load(open(os.path.join(work, "state.pkl"), "rb"))
     dec = json.load(open(os.path.join(work, "decisions.json")))
     d = Drawing(st["image"])
+    st["poly"] = as_polys(st["poly"]) if st["poly"] and isinstance(st["poly"][0][0], (list, tuple)) \
+        else [st["poly"]]                              # state from before outlines had pieces
     if dec.get("outline", "auto") != "auto":
-        st["poly"] = [tuple(p) for p in dec["outline"]]
+        st["poly"] = as_polys(dec["outline"])
     return d, st, dec
+
+
+def _fit_glyphs(m, error=0.2, min_area=1.0):
+    """Closed loops round a mask's regions and holes, small ones kept (an i's dot)."""
+    cs, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    loops = []
+    for c in cs:
+        if cv2.contourArea(c) < min_area * S * S:
+            continue
+        fit = fit_curve(c[:, 0, :].astype(float), error * S, closed=True, corner_angle=60, smooth=2)
+        if fit:
+            loops.append([[tuple(np.asarray(p) / S) for p in cu] for cu in fit])
+    return loops
+
+
+def _text_block(d, t, k, warnings, sil=None):
+    """A block of text: its letters traced as shapes, holes and dots kept, over a
+    patch of the colour behind them that hides whatever the rest drew there.
+
+    The letters are the pixels nearer the text's colour than the ground's: the
+    ground is the commonest colour in the boxes, the text the colour furthest
+    from it. Light text on a coloured box works the same way as dark on paper."""
+    H, W = d.ink.shape
+    box = box_mask((H, W), t["boxes"]) > 0
+    px = d.up[box].astype(np.float32)
+    if not len(px):
+        warnings.append(f"text '{t.get('text', '')}': its boxes are empty")
+        return []
+    # the ground is the commonest colour in the boxes: a median is pulled toward the
+    # letters by their antialiased halo, and on a small coloured disc toward the paper
+    q = (px // 8).astype(np.int32)
+    keys = q[:, 0] * 1024 + q[:, 1] * 32 + q[:, 2]
+    vals, counts = np.unique(keys, return_counts=True)
+    top = vals[np.argmax(counts)]
+    ground = np.median(px[keys == top], axis=0)
+    if t.get("ground"):
+        ground = bgr_of(t["ground"])
+    dist = np.abs(d.up.astype(np.float32) - ground).max(axis=2)
+    far = np.percentile(dist[box], 97)
+    if far < 40:
+        warnings.append(f"text '{t.get('text', '')}': no letters in its boxes (nothing differs from the ground)")
+        return []
+    fg = np.median(d.up[box & (dist > 0.8 * far)], axis=0)
+    if t.get("colour"):
+        fg = bgr_of(t["colour"])
+    # each pixel goes to whichever of the two colours it is nearer: the edge falls
+    # half way through the antialiasing, where the drawing's edge is
+    near_fg = np.linalg.norm(d.up.astype(np.float32) - fg, axis=2)
+    near_gr = np.linalg.norm(d.up.astype(np.float32) - ground, axis=2)
+    # smoothed before the cut, so the edge follows the letter, not the pixel grid
+    side = cv2.GaussianBlur(near_gr - near_fg, (0, 0), 0.3 * S)
+    glyph = (box & (side > 0)).astype(np.uint8)
+    if glyph.sum() < 2 * S * S:
+        warnings.append(f"text '{t.get('text', '')}': no letters found in its boxes")
+        return []
+    # the ground covers the whole box where the figure is: whatever the rest drew
+    # there (the fill that ran the letters together) is hidden under it
+    under = box.astype(np.uint8)
+    if sil is not None:
+        under &= cv2.dilate(sil.astype(np.uint8), np.ones((3, 3), np.uint8))
+    # letters cut by a box edge: ink of the text's colour on both sides of the edge
+    edge = box & ~cv2.erode(box.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    outside = cv2.dilate(box.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool) & ~box
+    cut_px = (edge & (glyph > 0)).sum()
+    beyond = (outside & (near_fg < near_gr)).sum()
+    if cut_px > 3 * S and beyond > 3 * S:
+        ys_, xs_ = np.nonzero(edge & (glyph > 0))
+        warnings.append(f"text '{t.get('text', '')}': letters run across the edge of its box near "
+                        f"({xs_.mean() / S:.0f}, {ys_.mean() / S:.0f}); widen the box to take the whole letter")
+    ys, xs = np.nonzero(glyph)
+    out = [dict(id=f"T{k}g", name=f"behind '{t.get('text', '')}'", kind="ground", parent=None,
+                colour=hexof(ground), box=bbox(under), loops=_fit_region_holes(under))]
+    out.append(dict(id=f"T{k}", name=t.get("text", ""), kind="text", parent=None, colour=hexof(fg),
+                    box=[xs.min() / S, ys.min() / S, xs.max() / S, ys.max() / S],
+                    loops=_fit_glyphs(glyph, t.get("error", 0.2))))
+    return out
+
+
+def _fit_region_holes(m):
+    cs, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    loops = []
+    for c in cs:
+        fit = fit_curve(c[:, 0, :].astype(float), 0.5 * S, closed=True, corner_angle=60, smooth=2)
+        if fit:
+            loops.append([[tuple(np.asarray(p) / S) for p in cu] for cu in fit])
+    return loops
 
 
 def build(work):
@@ -406,6 +518,9 @@ def build(work):
         shapes.append(dict(id=f"S{cx_}_{cy_}", name=s["name"], kind="shape", parent=s.get("parent"), mask=m,
                            colour=col))
         removed |= {L["id"] for L in cand if in_boxes(L, s["boxes"])}
+    texts = []
+    for t in dec.get("text", []):
+        removed |= {L["id"] for L in cand if in_boxes(L, t["boxes"])}
     lines = [L for L in cand if L["id"] not in removed]
     # the silhouette: paper regions inside the outline, and its own ink
     pap = (1 - d.ink).astype(np.uint8)
@@ -528,7 +643,8 @@ def build(work):
                             f"judged it ink); note it in the review")
     disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(float(os.environ.get("NECK", "3.5")) * S),) * 2)
     for a in areas:
-        op = cv2.morphologyEx(a["mask"].astype(np.uint8), cv2.MORPH_OPEN, disc)
+        tb_ = box_mask((H, W), [b for t in dec.get("text", []) for b in t["boxes"]])
+        op = cv2.morphologyEx((a["mask"] & (1 - tb_)).astype(np.uint8), cv2.MORPH_OPEN, disc)   # letters cut paper into bits
         n2, lab2, st2, _ = cv2.connectedComponentsWithStats(op, connectivity=4)
         big = [j for j in range(1, n2) if st2[j, cv2.CC_STAT_AREA] >= 15 * S * S]
         named_parts = {lab2[int(p[1] * S), int(p[0] * S)] for p in a.get("points", [])} & set(big)
@@ -603,7 +719,8 @@ def build(work):
     for a in areas:
         if float(d.half[a["mask"] > 0].mean() if a["mask"].any() else 0) > 0.5:
             cov |= a["mask"]                           # a coloured area (the shirt) covers its own ink
-    left = (d.half & mask & (1 - cv2.dilate(cov, np.ones((3, 3), np.uint8)))).astype(np.uint8)
+    tbox = box_mask((H, W), [b for t in dec.get("text", []) for b in t["boxes"]])
+    left = (d.half & mask & (1 - tbox) & (1 - cv2.dilate(cov, np.ones((3, 3), np.uint8)))).astype(np.uint8)
     left = cv2.morphologyEx(left, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     n, lab, stt, _ = cv2.connectedComponentsWithStats(left, connectivity=8)
     extras = []
@@ -692,6 +809,13 @@ def build(work):
             els.append(("stroke", d_of(L["curves"]), L["colour"], L["w"]))
             elements.append(dict(id=L["id"], name="", kind="line", parent="her", colour=L["colour"],
                                  box=bbox(L["mask"]), curves=L["curves"], w=L["w"]))
+    for k_, t in enumerate(dec.get("text", [])):
+        for e in _text_block(d, t, k_, warnings, sil):
+            if e["kind"] == "ground":
+                els.append(("fill", d_loops(e["loops"]), e["colour"]))
+            else:
+                els.append(("text", d_loops(e["loops"]), e["colour"], t.get("text", "")))
+            elements.append(e)
     open(os.path.join(work, "out.svg"), "w").write(svg_of(els, d.w, d.h))
     json.dump(elements, open(os.path.join(work, "elements.json"), "w"))
     tree = {}
@@ -791,7 +915,7 @@ def score(work):
     k = S
     src = cv2.resize(d.src, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC).astype(int)
     out = render(d, el, k).astype(int)
-    mask = poly_mask((d.h * k, d.w * k), st["poly"]) > 0
+    mask = np.ones((d.h * k, d.w * k), bool)          # the whole picture: nothing left out goes unseen
     paper = np.array([241, 246, 247])
     a = np.abs(src - paper).max(axis=2)
     b = np.abs(out - paper).max(axis=2)

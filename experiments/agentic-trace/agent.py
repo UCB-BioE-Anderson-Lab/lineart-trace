@@ -259,6 +259,10 @@ def svg_of(els, w, h, bg="#F7F6F1"):
     for e in els:
         if e[0] == "fill":
             out.append(f'<path d="{e[1]}" fill="{e[2]}" fill-rule="evenodd"/>')
+        elif e[0] == "text":                     # letters as shapes, the words kept for reading
+            words = e[3].replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")
+            out.append(f'<path d="{e[1]}" fill="{e[2]}" fill-rule="evenodd" role="img" '
+                       f'aria-label="{words}"><title>{words}</title></path>')
         else:
             out.append(f'<path d="{e[1]}" fill="none" stroke="{e[2]}" stroke-width="{e[3]:.2f}" '
                        f'stroke-linecap="round" stroke-linejoin="round"/>')

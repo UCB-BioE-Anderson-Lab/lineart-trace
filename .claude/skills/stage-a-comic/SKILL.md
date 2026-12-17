@@ -102,8 +102,8 @@ marks. Ask for clean flat line art, not shading: it traces cleanly.
    Its cell is `cells/cell-NN.png` from step 1. Name the SVG on the object as
    `"svg": "traced/scientist.svg"`: the animator puts it where the object's
    ink sits and clips it to the object's outline. Leave the animator's own
-   trace for text, for a cell holding several separate pieces, and for flat
-   solid marks; the tracing skill does not suit those yet.
+   trace for flat solid marks and for a figure the cell cuts open; the
+   tracing skill does not suit those yet.
 
 7. **Watch it play.** Open the SVG in a browser and let it run through one
    whole cycle. Seeking paused CSS animations in a browser can leave ghosts of
