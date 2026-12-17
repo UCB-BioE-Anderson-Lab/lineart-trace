@@ -788,7 +788,19 @@ def build(work):
         els.append(("fill", d_loops(loops), node["colour"]))
         elements.append(dict(id=node["id"], name=node.get("name", ""), kind=node["kind"],
                              parent=node.get("parent"), colour=node["colour"], box=bbox(m), loops=loops))
-    emit_fill(dict(id="her", name="her", kind="area", parent=None, colour=INK), sil)
+    # the silhouette is ink: where the source is plainly paper and nothing else is
+    # drawn (a strip too thin to be an area), it has a hole
+    pap_col = np.median(d.up.reshape(-1, 3), axis=0)
+    light = (np.abs(d.up.astype(np.int32) - pap_col).max(axis=2) < 45)
+    cover = np.zeros((H, W), np.uint8)
+    for a_ in areas:
+        cover |= a_["mask"].astype(np.uint8)
+    for s_ in shapes + extras:
+        cover |= s_["mask"].astype(np.uint8)
+    holes = (sil > 0) & light & (cover == 0) & (cv2.dilate(linem, np.ones((3, 3), np.uint8)) == 0)
+    holes = cv2.morphologyEx(holes.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    sil_drawn = (sil & (1 - holes)).astype(np.uint8)
+    emit_fill(dict(id="her", name="her", kind="area", parent=None, colour=INK), sil_drawn)
     for a in areas:
         kids = [s for s in shapes + extras if s.get("parent") == a["name"] and a["name"]]
         m = a["mask"] & sil
@@ -945,6 +957,278 @@ def score(work):
     print("most errors for their size:", ", ".join(f'{r["id"]} {r["per unit of size"]}' for r in per[:10]))
 
 
+def paint(d, elements, k=4, bg=None):
+    """The trace as a browser shows it, at the source's size: drawn at k times,
+    then shrunk, so each edge pixel takes the share of ink that covers it."""
+    bg = tuple(int(v) for v in np.median(d.src.reshape(-1, 3), axis=0)) if bg is None else bg
+    big = np.full((d.h * k, d.w * k, 3), bg, np.uint8)
+    for e in elements:
+        col = tuple(int(v) for v in bgr_of(e["colour"]))
+        if "loops" in e:
+            polys = [np.round(flatten_path(l, 0.2) * k).astype(np.int32) for l in e["loops"]]
+            m = np.zeros(big.shape[:2], np.uint8)
+            for q in polys:                                  # even-odd, as the SVG fills them
+                t = np.zeros_like(m)
+                cv2.fillPoly(t, [q], 1)
+                m ^= t
+            big[m > 0] = col
+        else:
+            q = np.round(flatten_path(e["curves"], 0.1) * k).astype(np.int32)
+            cv2.polylines(big, [q], False, col, max(1, int(round(e["w"] * k))), cv2.LINE_AA)
+    return cv2.resize(big, (d.w, d.h), interpolation=cv2.INTER_AREA)
+
+
+def deviation(src, out):
+    """Per pixel, how far the trace's colour is from the source's (0 to 255), and
+    its sign: positive where the trace is darker."""
+    s, o = src.astype(np.float32), out.astype(np.float32)
+    dev = np.linalg.norm(s - o, axis=2) / np.sqrt(3)
+    sign = np.sign(s.mean(axis=2) - o.mean(axis=2))
+    return dev, sign
+
+
+def diff(work, region=None):
+    """The trace laid over the source, and their colour difference: where the trace
+    is darker than the drawing (red) or lighter (blue), as strong as it is off.
+    Lists the elements whose neighbourhood holds the most difference."""
+    d, st, dec = _load(work)
+    el = json.load(open(os.path.join(work, "elements.json")))
+    out = paint(d, el)
+    dev, sign = deviation(d.src, out)
+    x0, y0, x1, y1 = (0, 0, d.w, d.h) if region is None else [int(v) for v in region.split(",")]
+    k = max(3, int(900 / max(x1 - x0, y1 - y0) / 3))
+    crop = lambda a: cv2.resize(a[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_NEAREST)
+    src_, out_ = crop(d.src), crop(out)
+    over = (src_.astype(np.float32) * 0.5 + out_.astype(np.float32) * 0.5).astype(np.uint8)
+    heat = np.full_like(src_, 255)
+    dv, sg = crop(dev[..., None])[..., 0] if dev.ndim == 2 else None, None
+    dv = cv2.resize(dev[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_NEAREST)
+    sg = cv2.resize(sign[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_NEAREST)
+    a = np.clip(dv / 70.0, 0, 1)[..., None]
+    red, blue = np.array([40, 40, 230], np.float32), np.array([220, 120, 20], np.float32)
+    col = np.where(sg[..., None] > 0, red, blue)
+    grey = cv2.cvtColor(cv2.cvtColor(src_, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    faint = (grey.astype(np.float32) * 0.2 + 255 * 0.8)
+    heat = (faint * (1 - a) + col * a).astype(np.uint8)
+    gap = np.full((src_.shape[0], 6, 3), 90, np.uint8)
+    pic = np.hstack([src_, gap, out_, gap, over, gap, heat])
+    for x in range(x0 - x0 % 10 + 10, x1, 10):
+        for off in range(4):
+            X = off * (src_.shape[1] + 6) + (x - x0) * k
+            cv2.line(pic, (X, 0), (X, 6), (200, 0, 200), 1)
+            if off == 0:
+                cv2.putText(pic, str(x), (X + 2, 16), 0, 0.33, (200, 0, 200), 1)
+    for y in range(y0 - y0 % 10 + 10, y1, 10):
+        Y = (y - y0) * k
+        cv2.line(pic, (0, Y), (6, Y), (200, 0, 200), 1)
+        cv2.putText(pic, str(y), (8, Y + 4), 0, 0.33, (200, 0, 200), 1)
+    name = "diff.png" if region is None else f"diff-{x0}_{y0}_{x1}_{y1}.png"
+    cv2.imwrite(os.path.join(work, name), pic)
+    # which elements sit where the difference is
+    per = []
+    for e in el:
+        if not e.get("box") or e["id"] == "her":
+            continue
+        m = np.zeros((d.h, d.w), np.uint8)
+        if "loops" in e:
+            for l in e["loops"]:
+                cv2.polylines(m, [np.round(flatten_path(l, 0.3)).astype(np.int32)], True, 1, 3)
+        else:
+            cv2.polylines(m, [np.round(flatten_path(e["curves"], 0.3)).astype(np.int32)], False, 1,
+                          max(3, int(e["w"]) + 3))
+        per.append((float(dev[m > 0].sum() / 255), e["id"]))
+    per.sort(reverse=True)
+    total = float(dev.mean())
+    if region is not None:
+        print(f"in the region: mean colour difference {float(dev[y0:y1, x0:x1].mean()):.2f}")
+    print(f"diff: mean colour difference {total:.2f} (0 is a perfect match), in {name}: "
+          f"source | trace | both | difference (red: trace darker, blue: trace lighter)")
+    print("most difference along:", ", ".join(f"{i} {v:.0f}" for v, i in per[:10]))
+    return total
+
+
+# ------------------------------------------------------------------ refine
+def _params_of(e):
+    """An element's points as one flat list of free points: the curves' control
+    points, with each joint between two curves one point, not two."""
+    paths = e["loops"] if "loops" in e else [e["curves"]]
+    pts, index = [], []
+    for li, path in enumerate(paths):
+        closed = "loops" in e
+        rows = []
+        for ci, c in enumerate(path):
+            row = []
+            for pi in range(4):
+                if pi == 0 and ci > 0:
+                    row.append(rows[ci - 1][3])          # the joint with the curve before
+                elif pi == 3 and closed and ci == len(path) - 1:
+                    row.append(rows[0][0])               # a loop closes on its first point
+                else:
+                    pts.append([float(c[pi][0]), float(c[pi][1])])
+                    row.append(len(pts) - 1)
+            rows.append(row)
+        index.append(rows)
+    return np.array(pts, np.float64), index
+
+
+def _set_params(e, pts, index):
+    paths = [[[tuple(pts[i]) for i in row] for row in rows] for rows in index]
+    if "loops" in e:
+        e["loops"] = paths
+    else:
+        e["curves"] = paths[0]
+
+
+def _draw(img, e, k, ox, oy, mask=None):
+    col = tuple(int(v) for v in bgr_of(e["colour"]))
+    off = np.array([ox, oy], np.float64)
+    if "loops" in e:
+        m = np.zeros(img.shape[:2], np.uint8)
+        for l in e["loops"]:
+            t = np.zeros_like(m)
+            cv2.fillPoly(t, [np.round((flatten_path(l, 0.25) - off) * k).astype(np.int32)], 1)
+            m ^= t
+        img[m > 0] = col
+        if mask is not None:
+            mask |= m
+    else:
+        q = np.round((flatten_path(e["curves"], 0.15) - off) * k).astype(np.int32)
+        w = max(1, int(round(e["w"] * k)))
+        cv2.polylines(img, [q], False, col, w, cv2.LINE_8)
+        if mask is not None:
+            cv2.polylines(mask, [q], False, 1, w, cv2.LINE_8)
+
+
+def refine(work, rounds=2, k=4, only=None):
+    """Move every element's anchor points, and each line's width, and set every
+    element's colour, so that the trace's pixels come as close as they can to the
+    source's: the measure is the mean colour difference of `diff`. Each point is
+    judged in the window its curves cover, with everything there drawn in drawing
+    order, so a fill under a line and a line over a fill count as they are seen."""
+    d, st, dec = _load(work)
+    path = os.path.join(work, "elements.json")
+    el = json.load(open(path))
+    src = d.src.astype(np.float32)
+    bg = tuple(int(v) for v in np.median(d.src.reshape(-1, 3), axis=0))
+    before = float(deviation(d.src, paint(d, el))[0].mean())
+    order = [i for i in range(len(el)) if el[i].get("box") and el[i]["kind"] != "text"]
+    if only:
+        order = [i for i in order if el[i]["id"] in only]
+
+    def window(i, x0, y0, x1, y1):
+        """What is drawn under element i and over it, in the window, at k times."""
+        x0, y0 = max(0, int(np.floor(x0))), max(0, int(np.floor(y0)))
+        x1, y1 = min(d.w, int(np.ceil(x1)) + 1), min(d.h, int(np.ceil(y1)) + 1)
+        H_, W_ = (y1 - y0) * k, (x1 - x0) * k
+        below = np.full((H_, W_, 3), bg, np.uint8)
+        above = np.zeros((H_, W_, 3), np.uint8)
+        amask = np.zeros((H_, W_), np.uint8)
+        for j, o in enumerate(el):
+            b = o.get("box")
+            if j == i or not b or b[2] < x0 or b[0] > x1 or b[3] < y0 or b[1] > y1:
+                continue
+            if j < i:
+                _draw(below, o, k, x0, y0)
+            else:
+                _draw(above, o, k, x0, y0, amask)
+        ab = amask > 0
+        target = src[y0:y1, x0:x1]
+
+        def cost(e):
+            img = below.copy()
+            _draw(img, e, k, x0, y0)
+            img[ab] = above[ab]
+            small = cv2.resize(img, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA).astype(np.float32)
+            return float(np.linalg.norm(small - target, axis=2).sum())
+        return cost, (x0, y0, x1, y1), below, ab
+
+    moved = 0
+    for rnd in range(rounds):
+        for i in order:
+            e = el[i]
+            pad = 2 + (e.get("w", 0) or 0)
+            bx0, by0, bx1, by1 = e["box"]
+            small_el = (bx1 - bx0) * (by1 - by0) < 120 * 120
+            # colour, and a line's width, judged over the whole element when it is small
+            if small_el:
+                cost, (x0, y0, x1, y1), below, ab = window(i, bx0 - pad, by0 - pad, bx1 + pad, by1 + pad)
+                best = start = cost(e)
+                m = np.zeros(below.shape[:2], np.uint8)
+                _draw(below.copy(), e, k, x0, y0, m)
+                vis = cv2.resize(((m > 0) & ~ab).astype(np.uint8), (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA)
+                core = vis if e["kind"] == "line" else cv2.erode(vis, np.ones((2, 2), np.uint8))
+                if core.sum() >= 3:
+                    trial = dict(e, colour=hexof(np.median(d.src[y0:y1, x0:x1][core > 0], axis=0)))
+                    c = cost(trial)
+                    if c < best:
+                        e["colour"], best = trial["colour"], c
+                if e["kind"] == "line":
+                    for step in (0.4, 0.2, 0.1):
+                        for sgn in (1, -1):
+                            while True:
+                                w0 = e["w"]
+                                e["w"] = max(0.4, w0 + sgn * step)
+                                c = cost(e)
+                                if c < best - 1e-3:
+                                    best = c
+                                else:
+                                    e["w"] = w0
+                                    break
+                if best < start - 1e-3:
+                    moved += 1
+            # each point, in the window of the curves it moves
+            pts, index = _params_of(e)
+            users = {}
+            for rows in index:
+                for row in rows:
+                    for p_ in row:
+                        users.setdefault(p_, []).append(row)
+            for pi in range(len(pts)):
+                near_pts = np.array([pts[q] for row in users.get(pi, []) for q in row])
+                if not len(near_pts):
+                    continue
+                lo, hi = near_pts.min(axis=0) - pad - 1, near_pts.max(axis=0) + pad + 1
+                cost, _, _, _ = window(i, lo[0], lo[1], hi[0], hi[1])
+                best = start = cost(e)
+                for step in (0.5, 0.25, 0.12):
+                    improved = True
+                    while improved:
+                        improved = False
+                        for ax in (0, 1):
+                            for sgn in (1, -1):
+                                pts[pi, ax] += sgn * step
+                                _set_params(e, pts, index)
+                                c = cost(e)
+                                if c < best - 1e-3:
+                                    best, improved = c, True
+                                    break
+                                pts[pi, ax] -= sgn * step
+                                _set_params(e, pts, index)
+                if best < start - 1e-3:
+                    moved += 1
+            xs, ys = pts[:, 0], pts[:, 1]
+            hw = (e.get("w", 0) or 0) / 2
+            e["box"] = [float(xs.min() - hw), float(ys.min() - hw), float(xs.max() + hw), float(ys.max() + hw)]
+    after = float(deviation(d.src, paint(d, el))[0].mean())
+    json.dump(el, open(path, "w"))
+    _write_svg(work, d, el)
+    print(f"refine: mean colour difference {before:.2f} -> {after:.2f} ({100 * (1 - after / before):.0f}% less); "
+          f"{moved} points and settings moved")
+    return before, after
+
+
+def _write_svg(work, d, el):
+    tup = lambda cs: [[tuple(p) for p in c] for c in cs]
+    els = []
+    for e in el:
+        if "loops" in e:
+            dd = d_loops([tup(l) for l in e["loops"]])
+            els.append(("text", dd, e["colour"], e["name"]) if e["kind"] == "text" else ("fill", dd, e["colour"]))
+        else:
+            els.append(("stroke", d_of(tup(e["curves"])), e["colour"], e["w"]))
+    open(os.path.join(work, "out.svg"), "w").write(svg_of(els, d.w, d.h))
+
+
 def look(work, region, k=None):
     d, st, dec = _load(work)
     el = json.load(open(os.path.join(work, "elements.json")))
@@ -982,5 +1266,9 @@ if __name__ == "__main__":
         score(sys.argv[2])
     elif cmd == "look":
         look(sys.argv[2], sys.argv[3])
+    elif cmd == "refine":
+        refine(sys.argv[2], only=set(sys.argv[3:]) or None)
+    elif cmd == "diff":
+        diff(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     else:
         raise SystemExit(__doc__)

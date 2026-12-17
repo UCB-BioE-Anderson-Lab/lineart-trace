@@ -233,10 +233,28 @@ through; it needs nothing of its own.
    and look over every part of the figure with `look`. Each region with detail
    (face, hands) gets its own close look.
 
-6. **Done** when every element you reviewed passes or has a written reason
-   why it cannot (say what tool is missing), and a final `score` shows no
-   region with a mass of red or magenta. Report: `WORK/out.svg`,
-   `WORK/review.md`, the final score, and what you could not fix.
+6. **Fit to the pixels.** When the structure is right, run
+
+       python agentic.py refine WORK
+       python agentic.py diff WORK [x0,y0,x1,y1]
+
+   `refine` moves every anchor point, each line's width and each element's
+   colour until the trace, drawn as a browser draws it, differs as little as
+   it can from the source, pixel by pixel. It prints the mean colour
+   difference before and after. It only moves what is there: a missing line,
+   a line drawn twice or a wrong area is still yours to fix in
+   `decisions.json`, and a rebuild discards the fitting, so refine last.
+   `diff` shows source, trace, the two laid over each other, and their
+   difference (red where the trace is darker, blue where it is lighter) and
+   lists the elements along the most difference. A red or blue band that runs
+   the length of a line is a structural fault: look at it, fix it, rebuild,
+   refine again.
+
+7. **Done** when every element you reviewed passes or has a written reason
+   why it cannot (say what tool is missing), the final `diff` shows no band of
+   red or blue along a line, only a faint fringe at edges. Report:
+   `WORK/out.svg`, `WORK/review.md`, the mean colour difference before and
+   after `refine`, and what you could not fix.
 
 ## Notes
 
