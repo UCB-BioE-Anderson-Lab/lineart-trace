@@ -1,0 +1,4 @@
+{"of": "polymerase.pieces.json", "sha256": "27d927de57b5a790faea76cb4b950eeec7ceb76c0160aea42c19954ec42644d6", "count": 1,
+ "note": "A polymerase silhouette: one closed outline, with the cleft on its right where the DNA sits.",
+ "parts": [{"name": "polymerase.outline", "pieces": [0], "arrive": 1}],
+ "unnamed": []}

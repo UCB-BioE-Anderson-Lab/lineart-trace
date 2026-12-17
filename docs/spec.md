@@ -227,18 +227,27 @@ punched out of it as a hole. Turning a trace into named elements is done by
   each hole in a region separately.
 - Each piece has a paint role: *solid*, *hole* (painted back in the
   background colour, so a hole can be timed or styled on its own instead of
-  only carved by the fill rule), or *mark* (ink drawn over a hole). A region
-  painted as its solid and its holes in that order is the same picture as the
-  carved region.
+  only carved by the fill rule), or *mark* (ink painted after all solids and
+  holes, so it shows over them: every stroke, and any region lying inside
+  another region's hole). A region painted as its solid and its holes in that
+  order is the same picture as the carved region wherever nothing painted
+  earlier lies under the hole; the toolkit measures, by rendering both, how
+  many pixels the exploded painting differs from the carved one.
 - The toolkit draws every piece in a distinguishable colour with its number,
   over the grid view (§3.16), so the reader names pieces by number rather than
-  by describing their geometry.
+  by describing their geometry. A reader may also give a part an area read
+  off the grid; it takes every piece lying wholly inside, the smaller area
+  winning where two hold the same piece, and the naming stores the resulting
+  numbers.
 - A naming must account for every piece exactly once, either in a part or as
   explicitly unnamed. A piece named twice, a piece left out, or a naming
   written against a different trace is an error.
-- Parts nest by dotted name and become groups in the scene whose identities
-  are those names. Parts may carry data for later families, such as the order
-  in which they arrive (§3.12).
+- Parts nest by dotted name and are carried in the scene as groups marked
+  with those names, every piece marked with its part. Because SVG paints in
+  document order, a group is also a place in the paint order: a part with
+  pieces in several paint layers is a group in each, and the toolkit reports
+  how many pixels any grouping changes the picture by. Parts may carry data
+  for later families, such as the order in which they arrive (§3.12).
 
 **Done when** a traced picture can be turned into a scene of named parts by a
 reader working only from the toolkit's pictures, and re-tracing the source
@@ -398,8 +407,11 @@ hand. Everything after that is reach.
 
 ## 6. What this replaces
 
-The current package is phase 0: a high-quality tracer with round-trip
-measurement, a labelled corpus, and a style-free SVG emitter. It survives as
+The package began as phase 0: a high-quality tracer with round-trip
+measurement, a labelled corpus, and a style-free SVG emitter. Since then the
+grid view, numbered candidates (pieces and edges), naming, readings, their
+fit and the second look of §3.10 and §3.16 have been built; the scene model
+of phase 1 has not. It survives as
 §3.10 (ingest) and §3.14 (verification), and its measurement discipline —
 every claim backed by a number, every rejected approach recorded — is the
 standard the rest of the toolkit should be held to. See

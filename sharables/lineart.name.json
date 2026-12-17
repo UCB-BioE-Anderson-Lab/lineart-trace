@@ -1,0 +1,48 @@
+{
+  "schema": "clotho.sharable/1",
+  "id": "lineart.name",
+  "type": "function",
+  "name": "Name a trace's pieces into objects and write the named SVG",
+  "description": "check a naming (named parts, each a list of piece numbers or an area read off the grid, nested by dotted name) against its pieces file, refusing a naming written against a different trace and any piece named twice or left out, and write the scene as SVG with every path carrying its part's name for selecting and animating",
+  "phrases": [
+    "turn this traced drawing into named objects",
+    "group the strokes of a trace into parts like person.hand",
+    "write an SVG whose groups are the named objects",
+    "check my naming still fits the trace"
+  ],
+  "tags": [
+    "naming",
+    "objects",
+    "parts",
+    "svg",
+    "groups",
+    "animation"
+  ],
+  "noun": "trace",
+  "verb": "name",
+  "entry": "lineart-trace",
+  "requires": [
+    {
+      "path": "lineart_trace/naming.py",
+      "note": "validate, resolve areas, the layouts, to_svg"
+    },
+    {
+      "path": "lineart_trace/pieces.py",
+      "note": "loads the pieces file and checks its hash"
+    }
+  ],
+  "returns": "the SVG at -o, and on stdout the part and piece counts, the layout, and how many pixels the layout's painting differs from the carved trace; a bad naming exits 1 with every problem listed on stderr",
+  "examples": [
+    {
+      "input": [
+        "name",
+        "tests/fixtures/polymerase.pieces.json",
+        "tests/fixtures/polymerase.naming.json",
+        "-o",
+        "/tmp/lineart-named.svg"
+      ],
+      "output": "named 1 parts over 1 pieces (0 unnamed), layout layered -> /tmp/lineart-named.svg\ndiffers from the carved trace in 0 of 1572516 pixels"
+    }
+  ],
+  "notes": "SVG paints in document order, so a group is also a place in the paint order. On the beach fixture with 16 named parts, layered (the default: solids, holes, marks, strokes, part groups in each) differs from the carved trace in 450 of 1573044 pixels (one pixel slivers where neighbouring fills overlap under a line), grouped (one group per part) in 9568, flat in 39. An area takes only pieces lying WHOLLY inside it, and a box read from the whole picture is usually a few pixels short: three of sixteen boxes on the beach held nothing until widened. `name PIECES --template` prints a naming to fill in; --resolved writes the naming with areas turned into numbers."
+}

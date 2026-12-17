@@ -1,0 +1,10 @@
+{"image": "polymerase.png",
+ "on": "ink",
+ "shapes": [
+  {"name": "cleft.floor", "type": "point", "at": [643, 603], "confidence": "high",
+   "note": "the deepest point of the cleft on the right"},
+  {"name": "top", "type": "point", "at": [626, 72], "confidence": "medium"},
+  {"name": "left.flank", "type": "polyline", "points": [[255, 420], [270, 540], [240, 640]],
+   "confidence": "medium"},
+  {"name": "empty.paper", "type": "point", "at": [400, 600], "confidence": "low",
+   "note": "nothing here: the fit should say unfit"}]}

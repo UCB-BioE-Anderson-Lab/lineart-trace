@@ -1,0 +1,49 @@
+{
+  "schema": "clotho.sharable/1",
+  "id": "lineart.fit",
+  "type": "function",
+  "name": "Fit a reading to the ink",
+  "description": "move each shape a reader wrote down from the grid (points, evenly spaced rows, polylines, boxes, four-sided shapes, circles, ellipses, arcs) onto the ink it describes, report per shape whether it fit and how far it moved, and leave a shape with no ink near it where it was read",
+  "phrases": [
+    "snap the points I read onto the drawing",
+    "fit the row of wells I read to evenly spaced positions",
+    "fit the four sides of the gel to the edges in the photo",
+    "refit the circle of the dish I read off the grid"
+  ],
+  "tags": [
+    "reading",
+    "fit",
+    "snap",
+    "row",
+    "quad",
+    "circle",
+    "by-eye"
+  ],
+  "noun": "reading",
+  "verb": "fit",
+  "entry": "lineart-trace",
+  "requires": [
+    {
+      "path": "lineart_trace/reading.py",
+      "note": "the reading format, validate, fit, the second look"
+    },
+    {
+      "path": "lineart_trace/edges.py",
+      "note": "edge pixels and the numbered edges a quad may name"
+    }
+  ],
+  "returns": "the fitted reading (JSON) at -o, each shape carrying a fit report, and on stdout one line per shape: status, distance moved and how",
+  "examples": [
+    {
+      "input": [
+        "fit",
+        "tests/fixtures/polymerase.png",
+        "tests/fixtures/polymerase.reading.json",
+        "-o",
+        "/tmp/lineart-fitted.json"
+      ],
+      "output": "fit 4 shapes within 8 px: 2 fit, 1 part, 1 unfit -> /tmp/lineart-fitted.json\n  0 cleft.floor: fit, moved 1 px, nearest centreline\n  1 top: fit, moved 1 px, nearest centreline\n  2 left.flank: part, moved 3 px\n  3 empty.paper: unfit, no ink within 8 px"
+    }
+  ],
+  "notes": "The fit never moves a shape farther than --max-move (8 px by default); past that the shape is unfit and keeps its read position, so a wrong reading is reported, not hidden. A row's evenly spaced fit uses the reading's ORDER as the row's order, so a skipped item makes every later one wrong: the second look (drawn by grid --read) marks one step past each end and the row moved half a step, which is how a reading that is one off, or sitting on the gaps, shows. In the fixture, the flank's last two vertices were read from the overview and are deliberately left off the line. For photographs set \"on\": \"edge\" in the reading, and --invert when the marks are light on dark."
+}

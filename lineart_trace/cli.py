@@ -12,15 +12,25 @@ from .raster import rasterize
 from .trace import trace_image
 
 
+SUBCOMMANDS = ("grid", "pieces", "name", "edges", "fit")
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="lineart-trace",
         description="Vectorise black-on-white line art into centreline SVG "
-                    "Beziers (not outlines).")
+                    "Beziers (not outlines). Also: grid, pieces, name, edges, fit "
+                    "(lineart-trace <command> -h for each).")
     p.add_argument("src", help="input image")
     p.add_argument("-o", "--out", help="write here instead of stdout")
     p.add_argument("--version", action="version", version=__version__)
+    _add_trace_args(p)
+    _add_output_args(p)
+    return p
 
+
+def _add_trace_args(p):
+    """The binarising and tracing options, shared by the trace and `pieces`."""
     g = p.add_argument_group("input")
     g.add_argument("--method", default="auto",
                    choices=["auto", "fixed", "otsu", "adaptive"],
@@ -64,6 +74,8 @@ def build_parser():
     g.add_argument("--min-fill-area", type=int, default=16,
                    help="ignore filled regions smaller than this")
 
+
+def _add_output_args(p):
     g = p.add_argument_group("output")
     g.add_argument("--width", type=float, default=0.0,
                    help="target width in output units (default: source pixels)")
@@ -84,23 +96,30 @@ def build_parser():
     g.add_argument("--check", action="store_true",
                    help="render the result back and report round-trip scores")
     g.add_argument("-q", "--quiet", action="store_true")
-    return p
+
+
+def trace_kwargs(a):
+    """The trace_image keyword arguments named by parsed `_add_trace_args` options."""
+    return dict(thresh=a.thresh, method=a.method, error=a.error, prune=a.prune,
+                close=a.close, despeckle_area=a.despeckle, denoise=a.denoise,
+                flatten=a.flatten, invert=a.invert, colors=a.colors,
+                max_colors=a.max_colors, corner_angle=a.corner_angle,
+                smooth=a.smooth, fill_ratio=a.fill_ratio, thin_limit=a.thin_limit,
+                min_fill_area=a.min_fill_area)
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in SUBCOMMANDS and not os.path.exists(argv[0]):
+        from . import commands
+        return commands.run(argv[0], argv[1:])
     a = build_parser().parse_args(argv)
     img = cv2.imread(a.src, cv2.IMREAD_UNCHANGED)
     if img is None:
         print(f"lineart-trace: cannot read {a.src}", file=sys.stderr)
         return 2
 
-    res = trace_image(
-        img, thresh=a.thresh, method=a.method, error=a.error, prune=a.prune,
-        close=a.close, despeckle_area=a.despeckle, denoise=a.denoise,
-        flatten=a.flatten, invert=a.invert, colors=a.colors,
-        max_colors=a.max_colors, corner_angle=a.corner_angle,
-        smooth=a.smooth, fill_ratio=a.fill_ratio, thin_limit=a.thin_limit,
-        min_fill_area=a.min_fill_area)
+    res = trace_image(img, **trace_kwargs(a))
 
     w, h = res.size
     scale = (a.width / w) if a.width else 1.0

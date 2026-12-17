@@ -1,0 +1,41 @@
+{
+  "schema": "clotho.sharable/1",
+  "id": "lineart.edges",
+  "type": "function",
+  "name": "Number the long straight edges in a picture",
+  "description": "find the long straight edges in a picture (colour change, voted into lines, collinear pieces joined and refitted), number them longest first and optionally draw them numbered over the grid, so a reader can name the four sides of a gel, a frame or a label by number",
+  "phrases": [
+    "find the straight edges of the gel in this photo",
+    "number the candidate sides so I can pick the frame",
+    "which lines in this picture are long and straight"
+  ],
+  "tags": [
+    "edges",
+    "lines",
+    "quad",
+    "candidates",
+    "photograph"
+  ],
+  "noun": "edge",
+  "verb": "find",
+  "entry": "lineart-trace",
+  "requires": [
+    {
+      "path": "lineart_trace/edges.py",
+      "note": "the edge finder and line intersection"
+    }
+  ],
+  "returns": "the edges file (JSON) at -o, and on stdout how many were kept and the longest",
+  "examples": [
+    {
+      "input": [
+        "edges",
+        "tests/fixtures/beach.png",
+        "-o",
+        "/tmp/lineart-edges.json"
+      ],
+      "output": "edges beach.png: 20, longest 1329 px -> /tmp/lineart-edges.json"
+    }
+  ],
+  "notes": "In line art both sides of every stroke are edges, so it finds pairs; its use is photographs and scans, where the thing sought has a boundary rather than an outline. A quad naming four edges takes its first corner where the last edge meets the first; two parallel edges make no corner and the fit refuses. Edges shorter than --min-len (a fraction of the long side, 0.15) are dropped and at most --max (20) are kept, so on a busy picture the side you want may need --max raised."
+}

@@ -1,0 +1,51 @@
+{
+  "schema": "clotho.sharable/1",
+  "id": "lineart.grid",
+  "type": "function",
+  "name": "Draw a picture under a pixel grid for reading by eye",
+  "description": "draw a picture, or an enlarged region of it, under a see-through grid in the picture's own pixel coordinates with the numbers in the margins, so a model or a person can read positions off it; rulers with a tick per pixel, one ruled tile per read position, and drawing a reading, numbered pieces or numbered edges back over it",
+  "phrases": [
+    "put a grid over this image so I can read coordinates",
+    "zoom into a region of the picture with a pixel ruler",
+    "draw my reading back on the picture to check it",
+    "show the traced pieces numbered over the image",
+    "make a tile per point so I can correct each position"
+  ],
+  "tags": [
+    "grid",
+    "ruler",
+    "overlay",
+    "coordinates",
+    "reading",
+    "by-eye"
+  ],
+  "noun": "picture",
+  "verb": "overlay",
+  "entry": "lineart-trace",
+  "requires": [
+    {
+      "path": "lineart_trace/grid.py",
+      "note": "the grid view, rulers and tiles"
+    },
+    {
+      "path": "lineart_trace/draw.py",
+      "note": "the overlays: pieces, edges, a reading drawn back"
+    }
+  ],
+  "returns": "a PNG at -o, and one line on stdout: the picture's size, the region, the grid step and the drawn pixels per source pixel",
+  "examples": [
+    {
+      "input": [
+        "grid",
+        "tests/fixtures/polymerase.png",
+        "-o",
+        "/tmp/lineart-grid.png",
+        "--region",
+        "600,560,700,650",
+        "--ruler"
+      ],
+      "output": "grid polymerase.png 1254x1254: region 600,560,700,650, step 10 px, 11.00 drawn px per source px -> /tmp/lineart-grid.png"
+    }
+  ],
+  "notes": "POSITIONS READ FROM THE WHOLE PICTURE ARE OFTEN 5 OR MORE PIXELS OUT, and that is the mistake this exists to prevent: on the 1254 px polymerase drawing, two of three points read from the overview at 0.88 drawn px per source px missed the ink by more than 8 px, and the same points read from a 100 px region with --ruler at 11 drawn px per source px landed within 1 px. Read the whole picture to find things, then enlarge each region until one grid step is about the size of the thing being placed. A region outside the picture exits 1 rather than drawing an empty frame. --tiles needs --read."
+}

@@ -1,7 +1,9 @@
 """A toolkit for making SVG vector art.
 
-Today: centreline vectorisation of line art into SVG cubic Beziers.
-See docs/spec.md for the toolkit this is the first component of.
+Today: centreline vectorisation of line art into SVG cubic Beziers, and
+reading by eye and naming (the grid view, numbered pieces and edges, readings
+and their fit, namings bound to their trace).
+See docs/spec.md for the toolkit these are the first components of.
 """
 from .binarize import (binarize, despeckle, flatten_background, has_chroma,
                        to_gray)
@@ -13,10 +15,12 @@ from .metrics import compare, coverage, distance_stats
 from .raster import flatten_cubic, flatten_path, rasterize, render
 from .regions import region_contours, split_fills, stroke_width_of, thinness
 from .thinning import crossing_number, neighbour_count, skeletonize, thin_redundant
+from . import draw, edges, grid, naming, pieces, reading
 from .trace import (FillPath, StrokePath, TraceResult, trace_file, trace_image,
                     trace_mask)
 
 __all__ = [
+    "grid", "draw", "edges", "naming", "pieces", "reading",
     "TraceResult", "StrokePath", "FillPath",
     "trace_file", "trace_image", "trace_mask",
     "binarize", "despeckle", "flatten_background", "to_gray", "has_chroma",
@@ -29,4 +33,4 @@ __all__ = [
     "rasterize", "render", "flatten_path", "flatten_cubic",
     "compare", "coverage", "distance_stats",
 ]
-__version__ = "0.2.0"
+__version__ = "0.3.0"

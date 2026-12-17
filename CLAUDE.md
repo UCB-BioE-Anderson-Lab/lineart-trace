@@ -7,8 +7,11 @@ before building anything; read `docs/design-log.md` before re-attempting anythin
 fill detection or colour separation, because the approaches that were measured and abandoned
 are recorded there with the numbers that killed them.
 
-**What works today** is phase 0: the tracer, its 40-specimen corpus, and the round-trip
-measurement. It survives as §3.10 (ingest) and §3.14 (verification).
+**What works today** is phase 0 (the tracer, its 40-specimen corpus, and the round-trip
+measurement, surviving as §3.10 ingest and §3.14 verification) plus reading by eye and naming
+(§3.10 and §3.16): `lineart-trace grid | pieces | name | edges | fit`, with the procedures in
+`.claude/skills/read-by-eye` and `.claude/skills/name-a-trace`. The scene model itself (phase 1)
+is not built: a named trace is an SVG whose paths carry `data-part`, not a scene.
 
 ---
 
@@ -72,7 +75,8 @@ that drifts silently. **A function with no docstring gets no record and is NAMED
 description from a function name puts a confident guess into an index that will happily return
 it.
 
-Hand-written records are for *commands*, and there are two. Everything else waits for the
+Hand-written records are for *commands*, and there are seven (the trace, its check, and the
+five reading and naming commands). Everything else waits for the
 generator, and **the generator is phase-1 work, not phase-12** — a suite of hundreds registered
 retroactively is the failure this rule exists to prevent.
 
@@ -109,5 +113,5 @@ alike.
 ## Development
 
     pip install -e ".[dev]"
-    pytest                                     # 199 tests, plus tests/test_sharables.py
+    pytest                                     # tests/, including tests/test_sharables.py
     python3 examples/benchmark.py --md docs/benchmark.md

@@ -33,6 +33,27 @@ suggested build order. The target it is measured against: a person and a model
 working together should converge on a correct figure in a few deliberate steps
 rather than many blind ones.
 
+## Reading by eye, and naming a trace
+
+A model cannot measure a picture, but it can read a number off a ruler. So the
+toolkit draws the picture under a grid in its own pixels, the model writes down
+what it sees, and the toolkit fits that to the ink and draws it back for a
+second look (spec §3.16). The same grid is how a trace becomes objects: every
+stroke, filled region and hole is drawn numbered in its own colour, and the
+model names them into parts like `person.hand.left` (spec §3.10).
+
+    lineart-trace grid   PICTURE -o view.png [--region X0,Y0,X1,Y1] [--ruler] [--read READING]
+    lineart-trace fit    PICTURE reading.json -o fitted.json --view fitted.png
+    lineart-trace edges  PHOTO -o edges.json --view edges.png
+    lineart-trace pieces PICTURE -o pieces.json --view pieces.png [trace options]
+    lineart-trace name   pieces.json naming.json -o scene.svg
+
+The procedures, and what goes wrong, are two skills:
+[read-by-eye](.claude/skills/read-by-eye/SKILL.md) and
+[name-a-trace](.claude/skills/name-a-trace/SKILL.md). A naming is bound to its
+trace by hash, so re-tracing says plainly that the naming must be redone, and
+every named SVG reports how many pixels it differs from the trace it came from.
+
 ## What works today: tracing
 
 Ask ChatGPT — or any image generator — for line art and you get back a *photo*

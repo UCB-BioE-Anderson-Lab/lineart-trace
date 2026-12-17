@@ -1,0 +1,46 @@
+{
+  "schema": "clotho.sharable/1",
+  "id": "lineart.pieces",
+  "type": "function",
+  "name": "Number a trace's pieces for naming",
+  "description": "trace a picture and number every piece of the trace, each stroke, each filled region and each hole in a region separately, with its paint role (solid, hole or mark), into a pieces file whose sha256 a naming is bound to; optionally draw the numbered pieces in distinguishable colours over the grid",
+  "phrases": [
+    "number the strokes of a traced drawing so I can name them",
+    "split a trace into pieces to label as objects",
+    "which piece number is the face in this traced picture",
+    "prepare a trace for naming its parts"
+  ],
+  "tags": [
+    "pieces",
+    "naming",
+    "trace",
+    "objects",
+    "numbered"
+  ],
+  "noun": "trace",
+  "verb": "number",
+  "entry": "lineart-trace",
+  "requires": [
+    {
+      "path": "lineart_trace/pieces.py",
+      "note": "numbering, paint roles, the pieces file and its hash"
+    },
+    {
+      "path": "lineart_trace/trace.py",
+      "note": "the trace the pieces come from"
+    }
+  ],
+  "returns": "the pieces file at -o, and on stdout the count by kind, the first 12 characters of its sha256, and how many pixels painting the pieces separately differs from the carved trace",
+  "examples": [
+    {
+      "input": [
+        "pieces",
+        "tests/fixtures/polymerase.png",
+        "-o",
+        "/tmp/lineart-pieces.json"
+      ],
+      "output": "pieces polymerase.png: 1 (0 regions, 0 holes, 1 strokes; 0 regions in holes), sha256 27d927de57b5 -> /tmp/lineart-pieces.json\nexploded painting differs from the carved trace in 0 of 1572516 pixels"
+    }
+  ],
+  "notes": "Takes every trace option the plain trace takes (--colors 0 for a coloured picture), and the numbers depend on them: the same picture traced with different options gives different pieces and a different hash, and every naming written against the old hash is then refused. A trace that is one continuous outline is one piece (the polymerase is). The exploded check counts pixels more than 60 levels apart in any channel; on the coloured beach fixture it is 39 of 1573044, where a region partly overlaps another's hole. A pieces file edited by hand is refused on load."
+}
