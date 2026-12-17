@@ -47,6 +47,11 @@ ones.**
    interrogate before and after drawing it.
 6. **Every figure records how it was made.** Provenance is part of the scene,
    so a figure can be regenerated when its data or source art changes.
+7. **Read by eye first, measure second.** Where the input is a picture, the
+   model looks at it under a grid in the picture's own pixels and writes down
+   what it sees; the toolkit fits that reading to the ink and draws it back
+   for a second look. Judging what a thing is belongs to the reader; placing
+   it exactly belongs to the toolkit.
 
 ---
 
@@ -89,6 +94,22 @@ A coordinate space with units and a transform to its parent. Data-bearing
 elements live in data frames (with scales); page furniture lives in page
 frames. Nesting is explicit so that "2 pt" means 2 pt on paper regardless of
 how deeply nested the element is.
+
+### Reading
+A written account, by a model or a person, of what is in a source picture:
+named shapes (point, polyline, box, circle or ellipse, four-sided shape, arc)
+in the picture's pixel frame, each with a confidence and a note; things seen
+and judged *not* to be the thing sought, each with why; areas to ignore; and
+conditions of the picture (blur, glare, faintness) with where they apply. A
+reading is data the toolkit can check, fit and draw back. It is the input
+format for everything a reader places by eye (§3.16).
+
+### Naming
+The binding of a trace's numbered pieces to named elements. A naming groups
+pieces into parts with dotted names (`person.hand.left`) and records which
+trace it was written against, by content hash and piece count. A naming is
+refused against any other trace, so a scene is never assembled from numbers
+that have moved underneath it (§3.10).
 
 ---
 
@@ -197,6 +218,32 @@ and adopt its geometry into the scene model. Import data. Import and place
 raster images with resolution and colour management. Anchor discovery on
 imported art, so traced silhouettes become usable glyphs.
 
+**Objectifying a trace.** A trace knows colours and strokes, not objects: one
+filled path can hold a chair, a desk and a person's hair, with the face
+punched out of it as a hole. Turning a trace into named elements is done by
+**naming** (§2):
+
+- Every piece of a trace is numbered: each stroke, each filled region, and
+  each hole in a region separately.
+- Each piece has a paint role: *solid*, *hole* (painted back in the
+  background colour, so a hole can be timed or styled on its own instead of
+  only carved by the fill rule), or *mark* (ink drawn over a hole). A region
+  painted as its solid and its holes in that order is the same picture as the
+  carved region.
+- The toolkit draws every piece in a distinguishable colour with its number,
+  over the grid view (§3.16), so the reader names pieces by number rather than
+  by describing their geometry.
+- A naming must account for every piece exactly once, either in a part or as
+  explicitly unnamed. A piece named twice, a piece left out, or a naming
+  written against a different trace is an error.
+- Parts nest by dotted name and become groups in the scene whose identities
+  are those names. Parts may carry data for later families, such as the order
+  in which they arrive (§3.12).
+
+**Done when** a traced picture can be turned into a scene of named parts by a
+reader working only from the toolkit's pictures, and re-tracing the source
+says plainly that its naming must be redone.
+
 ### 3.11 Style
 Define, inherit, and switch style guides. Apply a guide to a scene or
 subtree. Bind roles to tokens. Palette tools: generate, extend, check for
@@ -214,7 +261,9 @@ Timelines with named keyframes. Property animation (transform, colour, path
 length for draw-on, opacity). Staged builds for lecture slides — reveal
 order, per-step hold, and the ability to export any step as a still. Easing.
 Morphing between compatible paths. Camera moves (pan/zoom over a scene).
-Coordination of multiple elements on one clock.
+Coordination of multiple elements on one clock. A traced picture builds as
+its named parts (§3.10) in the order its parts declare, so it appears as a
+drawing of objects rather than as one colour after another.
 
 **Done when** a lecture build and a looping explainer are both first-class,
 and any frame of either can be exported as a static figure.
@@ -257,6 +306,50 @@ asynchronously.
 **Done when** a person can look at any intermediate state, name what they want
 changed, and have that be a single instruction.
 
+The grid view, the numbered candidates and the drawn back readings of §3.16
+are the same pictures for a person as for a model: what one reads and writes
+down, the other can check.
+
+### 3.16 Reading by eye on a grid
+How a model (or a person) places things in a source picture: the toolkit
+draws, the reader looks and writes a reading (§2), the toolkit fits and draws
+it back.
+
+- **Grid view.** The source, or a region of it enlarged, under a see-through
+  grid in the source's own pixel coordinates. The grid's numbers sit in the
+  margins and never over the art. The step is chosen by the reader, every
+  fifth line drawn stronger; brightness can be stretched for faint art.
+  **Rulers** put a tick at every pixel in the margins, with the grid over the
+  art kept sparse, so a position is read off the ruler rather than estimated
+  between lines. **Tiles** draw one enlarged, ruled tile per item of a
+  reading, with a thin cross where the reading puts it, so each position can
+  be corrected on its own.
+- **The reading procedure.** Look at the whole picture first, to find where
+  things are and what will mislead (glare, labels, reflections, the edge of
+  the frame), then at regions enlarged until one grid step is about the size
+  of the thing being placed.
+- **Numbered candidates.** What the toolkit can find by measurement (traced
+  strokes and regions, long straight edges, closed contours) drawn each in a
+  distinguishable colour with its number, so the reader chooses among them by
+  number. Finding is the toolkit's; choosing is the reader's.
+- **Fit.** Each shape in a reading is moved onto the ink it describes: a
+  point to the centre of the mark it sits in or the nearest centreline, a
+  polyline onto the traced path it follows, the sides of a four-sided shape
+  onto fitted straight edges, a row of points declared regular onto an evenly
+  spaced straight row. The fit reports how far each shape moved. A shape with
+  no ink within a stated distance is reported as unfit, never moved to the
+  nearest thing.
+- **Draw back and second look.** A reading, or its fit, drawn over the source
+  with every item numbered. For a regular row, the second look also draws a
+  mark one step past each end of the row and the row moved half a step, so a
+  reading that is off by one item, or placed on the gaps between the items,
+  is visible.
+
+**Done when** a model that has not seen the picture before places every named
+shape and can show its placement drawn back for checking, and its distance
+from a person's placement of the same shapes is measured against that
+person's own repeatability on a stored set of reference pictures.
+
 ---
 
 ## 4. Cross-cutting requirements
@@ -281,9 +374,11 @@ changed, and have that be a single instruction.
 Sequenced so that each phase is independently useful.
 
 1. **Scene, elements, naming, output.** The spine: a scene you can build,
-   address, and export. Retarget the existing tracer to emit named elements.
+   address, and export. Retarget the existing tracer to emit named elements:
+   the grid view and numbered candidates of §3.16 first, then naming (§3.10).
 2. **Measurement and inspection.** The single largest gain over free-handed
-   SVG, and a prerequisite for everything that places things well.
+   SVG, and a prerequisite for everything that places things well. Includes
+   readings, their fit and the second look (§3.16).
 3. **Primitives, text, and typography.** Enough to draw a figure deliberately.
 4. **Anchors and relations.** Where iterative editing stops being destructive.
 5. **Human-in-the-loop preview and overlays.** Feedback loop; makes every

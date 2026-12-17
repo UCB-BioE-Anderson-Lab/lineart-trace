@@ -35,7 +35,7 @@ Today: **two records, both hand-written, both for commands.**
 | `lineart.check` | score a trace against the ink it came from: overlap, coverage, spill, and how far the worst-placed ink sits from anything drawn |
 
 That is a small surface on purpose. `docs/spec.md` specifies where this is going — a scene
-model and fifteen families of tools that transform it — and those records will be **generated
+model and sixteen families of tools that transform it — and those records will be **generated
 from the source's own docstrings** rather than written by hand, so a description and the code
 it describes cannot drift apart. Until that generator exists, a hand-written record is the only
 honest kind here, and there are two of them.

@@ -1,7 +1,7 @@
 # lineart-trace
 
 **A toolkit for making SVG vector art.** `docs/spec.md` is the plan — the scene / element /
-anchor / style model, fifteen tool families with what *done* means for each, and a twelve-phase
+anchor / style model, sixteen tool families with what *done* means for each, and a twelve-phase
 build order. Phases 1–5 are the minimum at which the toolkit beats writing SVG by hand. Read it
 before building anything; read `docs/design-log.md` before re-attempting anything clever about
 fill detection or colour separation, because the approaches that were measured and abandoned

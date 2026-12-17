@@ -303,7 +303,7 @@ The stages are separately usable: `binarize`, `ink_mask`, `separate_colors`,
 ## Documents
 
 - **[docs/spec.md](docs/spec.md)** — what the toolkit is for, the scene /
-  element / anchor / style model, the fifteen tool families and what "done"
+  element / anchor / style model, the sixteen tool families and what "done"
   means for each, and a suggested build order.
 - **[docs/design-log.md](docs/design-log.md)** — the decisions taken, and the
   approaches implemented, measured and abandoned, with the numbers that killed
