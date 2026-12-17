@@ -106,28 +106,55 @@ through; it needs nothing of its own.
        }
 
    - `paths`: connect the dots. A drawn object (a tube, a rack, a bottle, a
-     rim) is a few anchors placed by eye where its contour turns, its curves
-     tuned to the pixels by `refine`. Use it wherever the trace comes out
-     wobblier or more detailed than the drawing: a drawing's curves are few
-     and smooth, a pixel chain's are many. Place as few anchors as the shape
-     needs: one where each curve begins and ends, one at the middle of a
-     round end (three on the base of a tube), one at each end of an open
-     line. Mark a sharp turn with a third value, `[x, y, 1]`, and it may turn
-     there; elsewhere the curve passes through smoothly. Put an anchor where
-     the curve changes, not where another line crosses it (an anchor on a
-     rack's edge bends the tube's wall there). `refine` keeps each anchor
-     within 1.5 px of where you put it and tunes its direction, the length
-     of each handle and the stroke's width.
-     `"closed": true` joins the last anchor to the first. `"stroke"` is the
-     outline's width (0 for none), `"colour"` its colour (the ink round it if
-     not given), `"fill"` a colour, or `"auto"` for the colour inside, or
-     left out for none. `"symmetric": true` makes the path its own mirror
-     image about an upright line: give the anchors in mirror pairs, and any on
-     the axis come out level. Paths are drawn in the order given, after the
-     trace and before the text, so list what is behind first (the rack, then
-     each tube's body, its rim, its lip). `"replaces"` takes elements out of
-     the trace by id, or `"*"` for all of it, when the paths redraw the whole
-     cell.
+     rim, a box, an arrow, a bubble) is a few anchors placed where its
+     contour turns, its curves tuned to the pixels by `refine`. Use it
+     wherever the trace comes out wobblier or more detailed than the drawing:
+     a drawing's curves are few and smooth, a pixel chain's are many.
+     - **Choose where by eye; take the numbers from `measure`.** Reading
+       coordinates off a `look` grid is 1 to 3 px off, and `refine` moves an
+       anchor only 1.5 px. `python agentic.py measure WORK x0,y0,x1,y1` on a
+       thin strip across the lines gives each line's centre and width there.
+       A pixel at column i spans x = i to i + 1, so a line whose darkest
+       pixel is column 120 is centred near 120.5. Take stroke widths from
+       `measure` too: blurred ink looks wider than it is.
+     - **How many.** One anchor where each curve begins and ends, one at
+       each end of an open line. A circle: 4; a large circle or a flat
+       ellipse: 8. A round end (the base of a tube): 3. A long arc between
+       two corners needs one in its middle. Put an anchor where the curve
+       changes, not where another line crosses it (an anchor on a rack's edge
+       bends the tube's wall there).
+     - **Corners and straight edges.** A third value marks an anchor:
+       `[x, y, 1]` a corner, where the path may turn sharply; `[x, y, 2]` a
+       corner whose segment to the next anchor is straight. Anything made of
+       straight edges (a box, a tab, an arrowhead, a frame, a bracket) is
+       `"straight": true`: its anchors are the polygon's corners, every edge
+       stays straight, and `"radius": 2.5` rounds every corner by that much
+       (tuned by `refine`). A rounded rectangle is 4 anchors, straight, with
+       a radius.
+     - **Symmetry.** `"symmetric": true` makes the path its own mirror image
+       about an upright line: give the anchors in mirror pairs (in an open
+       path the first pairs with the last); one on the axis comes out level.
+       Do not use it where the drawing tilts.
+     - **Style.** `"closed": true` joins the last anchor to the first.
+       `"stroke"` is the outline's width (0 for none); `"colour"` its colour
+       (the darkest ink round it if not given: give it when a coloured area
+       lies beside the line); `"fill"` a colour, `"auto"` for the commonest
+       colour inside, or left out for none. A colour you give is kept; `fix`
+       keeps others as given: `"fix": ["width"]`, `["anchors"]`,
+       `["radius"]`. `"slack": 3` lets the anchors move that far, when you
+       know your placing is rough.
+     - **Order and replacing.** Paths are drawn in the order given, over the
+       trace and under the text, so list what is behind first (the rack,
+       then each tube's body, its rim, its lip). `"replaces"` takes elements
+       out of the trace by id, or `"*"` for all of it. The trace's
+       silhouette, `her`, also draws every dark line's ink: replacing a line
+       but not `her` leaves the old line drawn under the new one, so redraw
+       the whole cell with `"*"` where you can.
+     - **What paths do badly.** One width per path: a brush stroke whose width
+       changes along it (a leaf) is better left as the trace's filled shape.
+       Small notches and textures likewise.
+     - Judge a path only after `refine`: straight from `build` its curves are
+       a first guess.
 
    - `text`: every word or run of lettering, as one block per label with a
      box per line of it, and the words it says. Its letters are traced as
@@ -277,7 +304,14 @@ through; it needs nothing of its own.
    difference (red where the trace is darker, blue where it is lighter) and
    lists the elements along the most difference. A red or blue band that runs
    the length of a line is a structural fault: look at it, fix it, rebuild,
-   refine again.
+   refine again. Both measure the source's edges as they are, soft: they
+   blur the trace to the same softness first (`softness.json` in the work
+   folder holds how much), so a clean line where the drawing has one scores
+   as well as it should. A faint even fringe along every edge, both sides,
+   is the source's sharpening halo, not a fault.
+   When the number and your eye disagree (the trace follows the pixels'
+   bumps more closely; the paths are cleaner and true to the drawing), the
+   drawing wins: deliver the cleaner one and say so in the review.
 
 7. **Done** when every element you reviewed passes or has a written reason
    why it cannot (say what tool is missing), the final `diff` shows no band of

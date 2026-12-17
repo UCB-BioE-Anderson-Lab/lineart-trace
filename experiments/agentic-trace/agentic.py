@@ -7,6 +7,12 @@ The toolkit fits geometry; the agent decides structure, in decisions.json.
     python agentic.py solo WORK ID [ID ...]  one element (or several) alone over the source -> WORK/solo-ID.png
     python agentic.py score WORK             pixel score, whole and per element -> WORK/score.json, WORK/errors.png
     python agentic.py look WORK X0,Y0,X1,Y1  a gridded close-up of the source and of out.svg -> WORK/look-X0_Y0_X1_Y1.png
+    python agentic.py measure WORK X0,Y0,X1,Y1  centre and width of every line crossing a thin strip
+    python agentic.py refine WORK            fit the drawing to the source's pixels (paths: directions, handles, widths)
+    python agentic.py diff WORK [X0,Y0,X1,Y1]  source | trace | both | difference -> WORK/diff*.png
+
+diff and refine measure the built drawing (elements.json), not out.svg. A pixel at column
+i spans x = i to i + 1: a line whose darkest pixel is column i is centred near i + 0.5.
 
 Element ids: L# lines, A# areas, S# shapes, X# leftover ink shapes. Coordinates are
 source pixels. decisions.json:
@@ -53,6 +59,9 @@ INK = "#1d2022"
 
 
 # ------------------------------------------------------------------ helpers
+RK = 8          # supersampling of every drawing the tool measures: 1/8 px
+
+
 def hexof(bgr):
     return "#%02x%02x%02x" % tuple(int(v) for v in bgr[::-1])
 
@@ -390,6 +399,7 @@ def _load(work):
     st = pickle.load(open(os.path.join(work, "state.pkl"), "rb"))
     dec = json.load(open(os.path.join(work, "decisions.json")))
     d = Drawing(st["image"])
+    d.soft = 0.0
     st["poly"] = as_polys(st["poly"]) if st["poly"] and isinstance(st["poly"][0][0], (list, tuple)) \
         else [st["poly"]]                              # state from before outlines had pieces
     if dec.get("outline", "auto") != "auto":
@@ -488,17 +498,64 @@ def _dir(a):
     return np.array([np.cos(a), np.sin(a)])
 
 
+def _straight_curves(pp):
+    """A straight-sided path: its anchors are the corners of a polygon, each corner
+    rounded to the path's radius (0 for sharp)."""
+    P, closed, r = np.array(pp["P"], float), pp["closed"], max(0.0, pp.get("radius", 0.0))
+    n = len(P)
+    line = lambda a, b: [list(map(float, a)), list(map(float, a + (b - a) / 3)),
+                         list(map(float, a + 2 * (b - a) / 3)), list(map(float, b))]
+    ends = []                       # per anchor: where the edge before it stops and after it starts
+    arcs = []
+    for j in range(n):
+        if not closed and j in (0, n - 1) or r <= 0:
+            ends.append((P[j], P[j]))
+            arcs.append(None)
+            continue
+        a, b = P[j - 1], P[(j + 1) % n]
+        u, v = P[j] - a, b - P[j]
+        lu, lv = np.linalg.norm(u), np.linalg.norm(v)
+        if lu < 1e-6 or lv < 1e-6:
+            ends.append((P[j], P[j]))
+            arcs.append(None)
+            continue
+        u, v = u / lu, v / lv
+        phi = float(np.arccos(np.clip(u @ v, -1, 1)))          # how far the path turns
+        if phi < 1e-3:
+            ends.append((P[j], P[j]))
+            arcs.append(None)
+            continue
+        t = min(r * np.tan(phi / 2), lu / 2, lv / 2)
+        rr = t / np.tan(phi / 2)
+        A, B = P[j] - u * t, P[j] + v * t
+        h = 4 / 3 * np.tan(phi / 4) * rr
+        ends.append((A, B))
+        arcs.append([list(map(float, q)) for q in (A, A + u * h, B - v * h, B)])
+    out = []
+    for j in range(n if closed else n - 1):
+        jb = (j + 1) % n
+        out.append(line(ends[j][1], ends[jb][0]))
+        if arcs[jb] is not None:
+            out.append(arcs[jb])
+    return out
+
+
 def _path_curves(pp):
     """Cubic curves through a path's anchors: each anchor has a place, a direction
     in and out (the same unless it is a corner) and a handle length each way."""
+    if pp.get("straight"):
+        return _straight_curves(pp)
     P, ang, ln, closed = np.array(pp["P"], float), pp["ang"], pp["len"], pp["closed"]
     n = len(P)
     out = []
     for j in range(n if closed else n - 1):
         a, b = P[j], P[(j + 1) % n]
         jb = (j + 1) % n
-        c1 = a + ln[j][1] * _dir(ang[j][1])
-        c2 = b - ln[jb][0] * _dir(ang[jb][0])
+        if pp.get("line_after") and pp["line_after"][j]:
+            c1, c2 = a + (b - a) / 3, a + 2 * (b - a) / 3
+        else:
+            c1 = a + ln[j][1] * _dir(ang[j][1])
+            c2 = b - ln[jb][0] * _dir(ang[jb][0])
         out.append([[float(v) for v in q] for q in (a, c1, c2, b)])
     return out
 
@@ -507,6 +564,8 @@ def _path_init(spec):
     pts = spec["anchors"]
     P = np.array([q[:2] for q in pts], float)
     corner = [len(q) > 2 and bool(q[2]) for q in pts]
+    # 2 marks a corner whose next segment is straight
+    line_after = [len(q) > 2 and q[2] == 2 for q in pts]
     closed = bool(spec.get("closed", False))
     n = len(P)
     ang, ln = [], []
@@ -525,7 +584,26 @@ def _path_init(spec):
         li = np.linalg.norm(P[j] - prv) / 3 if prv is not None else 0.0
         lo = np.linalg.norm(nxt - P[j]) / 3 if nxt is not None else 0.0
         ln.append([float(li), float(lo)])
-    pp = dict(P=P.tolist(), P0=P.tolist(), corner=corner, ang=ang, len=ln, closed=closed)
+    # handle lengths from where the two tangents meet: for an arc turning by t, each
+    # handle is 4/3 tan(t/4) / tan(t/2) of the way to that point, which is exact for
+    # circles and for ellipses, where chord/3 bulges a flat ellipse into a box
+    for j in range(n if closed else n - 1):
+        jb = (j + 1) % n
+        a, b = P[j], P[jb]
+        ta, tb = _dir(ang[j][1]), _dir(ang[jb][0])
+        M = np.array([ta, -tb]).T
+        if abs(np.linalg.det(M)) < 1e-6:
+            continue
+        s_, u_ = np.linalg.solve(M, b - a)
+        chord = np.linalg.norm(b - a)
+        t = float(np.arccos(np.clip(ta @ tb, -1, 1)))
+        if s_ <= 0 or u_ <= 0 or s_ > 2 * chord or u_ > 2 * chord or not (1e-3 < t < np.pi - 1e-3):
+            continue
+        kap = 4 / 3 * np.tan(t / 4) / np.tan(t / 2)
+        ln[j][1], ln[jb][0] = float(kap * s_), float(kap * u_)
+    pp = dict(P=P.tolist(), P0=P.tolist(), corner=corner, ang=ang, len=ln, closed=closed,
+              straight=bool(spec.get("straight")), radius=float(spec.get("radius", 0.0)),
+              slack=float(spec.get("slack", 1.5)), fix=list(spec.get("fix", [])), line_after=line_after)
     if spec.get("symmetric"):
         # mirror pairs about an upright axis: each anchor's partner is the anchor
         # nearest its mirror image; one on the axis is its own partner
@@ -600,8 +678,16 @@ def _path_elements(d, spec, k, warnings):
         if fill == "auto":
             m = np.zeros((d.h, d.w), np.uint8)
             cv2.fillPoly(m, [np.round(flatten_path(loop, 0.3)).astype(np.int32)], 1)
-            m = cv2.erode(m, np.ones((int(w) + 3, int(w) + 3), np.uint8))
-            fill = hexof(np.median(d.src[m > 0], axis=0)) if m.sum() else "#ffffff"
+            inner = cv2.erode(m, np.ones((int(w) + 3, int(w) + 3), np.uint8))
+            px = d.src[(inner if inner.sum() >= 4 else m) > 0]
+            if len(px):
+                # the commonest colour inside, not the median: ink and edges pull a median grey
+                q_ = (px // 8).astype(np.int32)
+                key = q_[:, 0] * 1024 + q_[:, 1] * 32 + q_[:, 2]
+                vals, counts = np.unique(key, return_counts=True)
+                fill = hexof(np.median(px[key == vals[np.argmax(counts)]], axis=0))
+            else:
+                fill = "#ffffff"
         out.append(dict(id=f"P{k}f", name=name, kind="path fill", parent=None, colour=fill,
                         box=[float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max())],
                         loops=[loop], pair=k))
@@ -620,12 +706,13 @@ def _path_elements(d, spec, k, warnings):
     return out
 
 
-def _tune_paths(d, el, k=4, rounds=3):
+def _tune_paths(d, el, k=RK, rounds=3):
     """For each path placed by eye: its anchors stay within a pixel and a half of
     where they were put; their directions, handle lengths and the stroke's width
     move until the drawing's pixels match the source's as closely as they can."""
     src = d.src.astype(np.float32)
     bg = tuple(int(v) for v in np.median(d.src.reshape(-1, 3), axis=0))
+    moves = [0]
     groups = {}
     for i, e in enumerate(el):
         if "pair" in e:
@@ -668,7 +755,7 @@ def _tune_paths(d, el, k=4, rounds=3):
                 for i in idx:
                     _draw(img, el[i], k, x0, y0)
                 img[ab] = above[ab]
-                small = cv2.resize(img, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA).astype(np.float32)
+                small = _soften(cv2.resize(img, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA).astype(np.float32), d.soft)
                 return float(np.linalg.norm(small - target, axis=2).sum())
 
             # the knobs: (get, set, step)
@@ -680,11 +767,14 @@ def _tune_paths(d, el, k=4, rounds=3):
                 if sym and pp["partner"][j] != j and pp["P0"][j][0] > pp["axis"]:
                     continue                         # a right anchor follows its left partner
                 on_axis = sym and pp["partner"][j] == j
-                for ax in ((1,) if on_axis else (0, 1)):
+                slack = pp.get("slack", 1.5)
+                for ax in (() if "anchors" in pp.get("fix", []) else (1,) if on_axis else (0, 1)):
                     def g(j=j, ax=ax): return pp["P"][j][ax]
-                    def s_(v, j=j, ax=ax):
-                        pp["P"][j][ax] = float(np.clip(v, P0[j][ax] - 1.5, P0[j][ax] + 1.5))
+                    def s_(v, j=j, ax=ax, slack=slack):
+                        pp["P"][j][ax] = float(np.clip(v, P0[j][ax] - slack, P0[j][ax] + slack))
                     knobs.append((g, s_, 0.4))
+                if pp.get("straight"):
+                    continue                         # a straight path has no directions or handles
                 if on_axis:
                     pass
                 elif pp["corner"][j]:
@@ -700,14 +790,22 @@ def _tune_paths(d, el, k=4, rounds=3):
                     if pp["len"][j][side] <= 0 and not pp["closed"]:
                         continue
                     def g(j=j, side=side): return pp["len"][j][side]
-                    def s_(v, j=j, side=side): pp["len"][j][side] = max(0.0, v)
+                    def s_(v, j=j, side=side):
+                        # a handle longer than its curve's chord ties the curve in a loop
+                        o = (j - 1 if side == 0 else j + 1) % n
+                        chord = float(np.linalg.norm(np.array(pp["P"][j]) - np.array(pp["P"][o])))
+                        pp["len"][j][side] = float(np.clip(v, 0.0, 0.75 * chord))
                     knobs.append((g, s_, 0.8))
             if sym:
                 def g(): return pp["axis"]
                 def s_(v):
                     pp["axis"] = float(np.clip(v, pp["P0"][0][0] * 0 + v, v))
                 knobs.append((g, s_, 0.3))
-            for i in stroke:
+            if pp.get("straight") and pp.get("radius", 0) > 0 and "radius" not in pp.get("fix", []):
+                def g(): return pp["radius"]
+                def s_(v): pp["radius"] = float(max(0.0, v))
+                knobs.append((g, s_, 0.5))
+            for i in (stroke if "width" not in pp.get("fix", []) else []):
                 def g(i=i): return el[i]["w"]
                 def s_(v, i=i): el[i]["w"] = float(max(0.5, v))
                 knobs.append((g, s_, 0.3))
@@ -728,6 +826,7 @@ def _tune_paths(d, el, k=4, rounds=3):
                             c = cost()
                             if c < best - 1e-3:
                                 best, improved = c, True
+                                moves[0] += 1
                                 break
                             s_(old)
                             regen()
@@ -737,6 +836,7 @@ def _tune_paths(d, el, k=4, rounds=3):
             hw = e.get("w", 0) / 2 if "curves" in e else 0
             e["box"] = [float(q[:, 0].min() - hw), float(q[:, 1].min() - hw),
                         float(q[:, 0].max() + hw), float(q[:, 1].max() + hw)]
+    return moves[0]
 
 
 def build(work):
@@ -1083,6 +1183,8 @@ def build(work):
         gone_ids |= set(spec.get("replaces", []))
     if gone_ids:
         everything = "*" in gone_ids
+        if everything:
+            warnings.clear()             # they were about the trace, which is gone
         keep = [i for i, e in enumerate(elements) if not (everything or e["id"] in gone_ids)]
         unknown = gone_ids - {"*"} - {e["id"] for e in elements}
         if unknown:
@@ -1240,25 +1342,37 @@ def score(work):
     print("most errors for their size:", ", ".join(f'{r["id"]} {r["per unit of size"]}' for r in per[:10]))
 
 
-def paint(d, elements, k=4, bg=None):
-    """The trace as a browser shows it, at the source's size: drawn at k times,
-    then shrunk, so each edge pixel takes the share of ink that covers it."""
+def paint(d, elements, k=RK, bg=None, soft=None):
+    """The trace at the source's size, drawn at k times and shrunk so each edge
+    pixel takes the share of ink that covers it, then softened as the source's
+    edges are (see `_softness`): what refine fits and diff scores."""
     bg = tuple(int(v) for v in np.median(d.src.reshape(-1, 3), axis=0)) if bg is None else bg
     big = np.full((d.h * k, d.w * k, 3), bg, np.uint8)
     for e in elements:
-        col = tuple(int(v) for v in bgr_of(e["colour"]))
-        if "loops" in e:
-            polys = [np.round(flatten_path(l, 0.2) * k).astype(np.int32) for l in e["loops"]]
-            m = np.zeros(big.shape[:2], np.uint8)
-            for q in polys:                                  # even-odd, as the SVG fills them
-                t = np.zeros_like(m)
-                cv2.fillPoly(t, [q], 1)
-                m ^= t
-            big[m > 0] = col
-        else:
-            q = np.round(flatten_path(e["curves"], 0.1) * k).astype(np.int32)
-            cv2.polylines(big, [q], False, col, max(1, int(round(e["w"] * k))), cv2.LINE_AA)
-    return cv2.resize(big, (d.w, d.h), interpolation=cv2.INTER_AREA)
+        _draw(big, e, k, 0, 0)
+    small = cv2.resize(big, (d.w, d.h), interpolation=cv2.INTER_AREA)
+    return _soften(small, d.soft if soft is None else soft)
+
+
+def _soften(img, sigma):
+    if not sigma:
+        return img
+    return cv2.GaussianBlur(img.astype(np.float32), (0, 0), sigma).astype(img.dtype) \
+        if img.dtype != np.float32 else cv2.GaussianBlur(img, (0, 0), sigma)
+
+
+def _softness(work, d, el):
+    """How soft the source's edges are: the blur that brings the crisp trace
+    closest to it. Fitting a crisp drawing to soft pixels without this favours
+    wobbly, pixel-following outlines over clean ones."""
+    f = os.path.join(work, "softness.json")
+    if os.path.exists(f):
+        return json.load(open(f))["sigma"]
+    best = (1e9, 0.0)
+    for sg in (0.0, 0.3, 0.45, 0.6, 0.75, 0.9, 1.1):
+        best = min(best, (float(deviation(d.src, paint(d, el, soft=sg))[0].mean()), sg))
+    json.dump({"sigma": best[1]}, open(f, "w"))
+    return best[1]
 
 
 def deviation(src, out):
@@ -1276,15 +1390,15 @@ def diff(work, region=None):
     Lists the elements whose neighbourhood holds the most difference."""
     d, st, dec = _load(work)
     el = json.load(open(os.path.join(work, "elements.json")))
+    d.soft = _softness(work, d, el)
     out = paint(d, el)
     dev, sign = deviation(d.src, out)
     x0, y0, x1, y1 = (0, 0, d.w, d.h) if region is None else [int(v) for v in region.split(",")]
     k = max(3, int(900 / max(x1 - x0, y1 - y0) / 3))
     crop = lambda a: cv2.resize(a[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_NEAREST)
-    src_, out_ = crop(d.src), crop(out)
+    src_, out_ = crop(d.src), crop(paint(d, el, soft=0))      # the trace as it is: crisp
     over = (src_.astype(np.float32) * 0.5 + out_.astype(np.float32) * 0.5).astype(np.uint8)
     heat = np.full_like(src_, 255)
-    dv, sg = crop(dev[..., None])[..., 0] if dev.ndim == 2 else None, None
     dv = cv2.resize(dev[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_NEAREST)
     sg = cv2.resize(sign[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_NEAREST)
     a = np.clip(dv / 70.0, 0, 1)[..., None]
@@ -1363,28 +1477,32 @@ def _set_params(e, pts, index):
 
 
 def _draw(img, e, k, ox, oy, mask=None):
+    """Draw one element at k times, its corners at 1/8 of a supersampled pixel.
+    OpenCV draws a line of thickness t as t + 1 pixels wide, so t is one less
+    than the width asked for: a 2 px line measures 2 px, as in a browser."""
     if e.get("gone"):
         return
     col = tuple(int(v) for v in bgr_of(e["colour"]))
     off = np.array([ox, oy], np.float64)
+    fx = lambda q: np.round((q - off) * k * 8).astype(np.int32)
     if "loops" in e:
         m = np.zeros(img.shape[:2], np.uint8)
         for l in e["loops"]:
             t = np.zeros_like(m)
-            cv2.fillPoly(t, [np.round((flatten_path(l, 0.25) - off) * k).astype(np.int32)], 1)
+            cv2.fillPoly(t, [fx(flatten_path(l, 0.2))], 1, cv2.LINE_8, 3)
             m ^= t
         img[m > 0] = col
         if mask is not None:
             mask |= m
     else:
-        q = np.round((flatten_path(e["curves"], 0.15) - off) * k).astype(np.int32)
-        w = max(1, int(round(e["w"] * k)))
-        cv2.polylines(img, [q], False, col, w, cv2.LINE_8)
+        q = fx(flatten_path(e["curves"], 0.12))
+        t = max(1, int(round(e["w"] * k)) - 1)
+        cv2.polylines(img, [q], False, col, t, cv2.LINE_8, 3)
         if mask is not None:
-            cv2.polylines(mask, [q], False, 1, w, cv2.LINE_8)
+            cv2.polylines(mask, [q], False, 1, t, cv2.LINE_8, 3)
 
 
-def refine(work, rounds=2, k=4, only=None):
+def refine(work, rounds=2, k=RK, only=None):
     """Move every element's anchor points, and each line's width, and set every
     element's colour, so that the trace's pixels come as close as they can to the
     source's: the measure is the mean colour difference of `diff`. Each point is
@@ -1395,6 +1513,7 @@ def refine(work, rounds=2, k=4, only=None):
     el = json.load(open(path))
     src = d.src.astype(np.float32)
     bg = tuple(int(v) for v in np.median(d.src.reshape(-1, 3), axis=0))
+    d.soft = _softness(work, d, el)
     before = float(deviation(d.src, paint(d, el))[0].mean())
     order = [i for i in range(len(el)) if el[i].get("box") and el[i]["kind"] not in ("text", "ground")
              and "pair" not in el[i]]
@@ -1424,7 +1543,7 @@ def refine(work, rounds=2, k=4, only=None):
             img = below.copy()
             _draw(img, e, k, x0, y0)
             img[ab] = above[ab]
-            small = cv2.resize(img, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA).astype(np.float32)
+            small = _soften(cv2.resize(img, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA).astype(np.float32), d.soft)
             return float(np.linalg.norm(small - target, axis=2).sum())
         return cost, (x0, y0, x1, y1), below, ab
 
@@ -1502,8 +1621,7 @@ def refine(work, rounds=2, k=4, only=None):
     smooth = dec.get("smooth", {})
     tol_of = lambda e: float(smooth.get(e["id"], smooth.get("default", 0.0)))
     INK = 300.0                     # colour difference of one pixel moved off a line's edge
-    if any("pair" in e for e in el):
-        _tune_paths(d, el, k)
+    path_moves = _tune_paths(d, el, k) if any("pair" in e for e in el) else 0
     npts_before = sum(len(_params_of(e)[0]) for e in el if e.get("box") and e["kind"] != "text")
 
     def length(cs):
@@ -1624,7 +1742,7 @@ def refine(work, rounds=2, k=4, only=None):
     json.dump(el, open(path, "w"))
     _write_svg(work, d, el)
     print(f"refine: mean colour difference {before:.2f} -> {after:.2f} ({100 * (1 - after / before):.0f}% less); "
-          f"{moved} points and settings moved")
+          f"{moved} trace points and settings moved, {path_moves} path settings moved")
     return before, after
 
 
@@ -1638,6 +1756,36 @@ def _write_svg(work, d, el):
         else:
             els.append(("stroke", d_of(tup(e["curves"]), bool(e.get("path", {}).get("closed"))), e["colour"], e["w"]))
     open(os.path.join(work, "out.svg"), "w").write(svg_of(els, d.w, d.h))
+
+
+def measure(work, region):
+    """Where lines cross a thin strip, in the coordinates anchors use (a pixel at
+    column i spans x = i to i + 1, so a line whose darkest pixel is column i is
+    centred near i + 0.5). A strip wider than tall is read row by row along x;
+    a taller one column by column along y. For each, every run of ink: its
+    centre, weighted by how dark each pixel is, and its width."""
+    d, st, dec = _load(work)
+    x0, y0, x1, y1 = [int(v) for v in region.split(",")]
+    paper = np.median(d.src.reshape(-1, 3), axis=0).astype(np.float32)
+    ink = np.abs(d.src.astype(np.float32) - paper).max(axis=2) / 255.0
+    along_x = (x1 - x0) >= (y1 - y0)
+    for c in (range(y0, y1) if along_x else range(x0, x1)):
+        prof = ink[c, x0:x1] if along_x else ink[y0:y1, c]
+        start = x0 if along_x else y0
+        runs, i = [], 0
+        while i < len(prof):
+            if prof[i] > 0.25:
+                j = i
+                while j < len(prof) and prof[j] > 0.25:
+                    j += 1
+                lo, hi = max(0, i - 1), min(len(prof), j + 1)
+                wgt = prof[lo:hi]
+                pos = np.arange(lo, hi) + start + 0.5
+                runs.append(f"{float((pos * wgt).sum() / wgt.sum()):.2f} (width {float(wgt.sum()):.1f})")
+                i = j
+            else:
+                i += 1
+        print(f"{'y' if along_x else 'x'} {c + 0.5}: " + (", ".join(runs) or "no ink"))
 
 
 def look(work, region, k=None):
@@ -1677,6 +1825,8 @@ if __name__ == "__main__":
         score(sys.argv[2])
     elif cmd == "look":
         look(sys.argv[2], sys.argv[3])
+    elif cmd == "measure":
+        measure(sys.argv[2], sys.argv[3])
     elif cmd == "refine":
         refine(sys.argv[2], only=set(sys.argv[3:]) or None)
     elif cmd == "diff":
